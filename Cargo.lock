@@ -919,9 +919,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-core"
-version = "0.4.0"
+version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4a75f463ff7bb3d949ef85c4087af8297ae25e1f71a22231572c62935efb457"
+checksum = "2d3269b51d4c31ec7e8d44af3ce9dee5f0dbc34940080475729c1e1eae01a10f"
 dependencies = [
  "async-trait",
  "blake3",
@@ -936,9 +936,9 @@ dependencies = [
 
 [[package]]
 name = "ikigai-http"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d716140393178ffe4c3a1d6095800e8bd1150e1a82c5d2f97158f5bd791600a9"
+checksum = "4f14d9c6d353e768af4bede60ceba11bca8f87a44808b1faa43726487901e689"
 dependencies = [
  "async-trait",
  "base64",
@@ -946,14 +946,15 @@ dependencies = [
  "futures-util",
  "httpdate",
  "ikigai-core",
+ "percent-encoding",
  "url",
 ]
 
 [[package]]
 name = "ikigai-module"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeb951b246b49bf80edd618bd2d2d98c626b1624c2c8ee1ddc0dd4d77a444738"
+checksum = "dae469a8fefdfc5ba2ab66b890a8259a5f21ff01cfaefe0ddea3ba9d30264b95"
 dependencies = [
  "async-trait",
  "futures",

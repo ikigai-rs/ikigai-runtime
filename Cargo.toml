@@ -29,7 +29,8 @@ homepage = "https://github.com/ikigai-rs/ikigai-runtime"
 # it, and `ContentStore::put`/`put_replay` are root-only. The old 0.2 pin meant <0.3.0 under
 # Cargo's 0.x caret rules. Core types are part of the runtime's public API.
 # 0.4.0 is core 0.4.0 (scope opacity, structured denials; the cascade, epic #3893): `<0.5.0`.
-ikigai-core = "0.4.0"
+# The core 0.5 cascade, 0.5.7 = clean reuse on by default (ledger #4636): `<0.6.0`.
+ikigai-core = "0.5.7"
 # The J2 session's wire types (R-D6 as amended 2026-10-27, option (b)): wire-only mirrors of
 # ikigai-module's `ModuleCall`/`ModuleReply`, byte-compatible with them and free of
 # ikigai-core, so a guest links the session and nothing else. 0.1.0 is the first release, and
@@ -40,8 +41,9 @@ ikigai-module-abi = "0.1.0"
 # `ModuleReply` over core's types, the `ModuleTransport` a jailed module is mounted through
 # (`ModuleSpace`), and `ModuleError`'s conversions to and from core's `Error`. It re-exports the
 # abi crate and converts to and from it. 0.7.0 is the release on ikigai-core 0.4.0 (scope
-# opacity, structured denials; the cascade); `<0.8.0` (rule 5).
-ikigai-module = "0.7.0"
+# opacity, structured denials; the cascade). 0.8.0 is its release on ikigai-core 0.5 (the core
+# 0.5 cascade); `<0.9.0` (rule 5).
+ikigai-module = "0.8.0"
 serde = { version = "1", features = ["derive"] }
 # The J2 session payload is postcard (R-D6). `use-std` on the host; the guest uses the same
 # crate with `alloc` (see `ikigai-runtime-guest`).
@@ -76,8 +78,8 @@ wasmtime-wasi-http = { version = "50.0.0", default-features = false }
 # 0.7.0 makes `Method` `#[non_exhaustive]` and has HTTP writes require `urn:cap:kernel:cut`
 # (ledger #1880); this crate compares and iterates `Method`, never matches it exhaustively.
 # 0.8.0 is the release on ikigai-core 0.4.0 (scope opacity, structured denials; the cascade).
-# `<0.9.0` (rule 5).
-ikigai-http = "0.8.0"
+# 0.9.0 is the release on ikigai-core 0.5 (the core 0.5 cascade). `<0.10.0` (rule 5).
+ikigai-http = "0.9.0"
 # The seeded RNG of the deterministic WASI context. 0.10 is the line wasmtime-wasi 50 links.
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 serde_json = "1"
