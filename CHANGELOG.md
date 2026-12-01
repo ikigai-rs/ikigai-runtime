@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **0.5.0: moved to ikigai-core 0.5.7** (ledger #4636, the core 0.5 cascade, wave 2). The
+  workspace now pins `ikigai-core = "0.5.7"` (clean reuse on by default) and moves with it to
+  ikigai-module 0.8.0 and ikigai-http 0.9.0, their core-0.5 releases, so one ikigai-core is
+  linked. Core 0.5.0's one behavior change reaches the component tier: a caller's time limit
+  (`Invocation::time_left`) is now measured on the kernel's operational clock, not a temporal
+  corridor's pinned instant. Core types are part of the public API, so this is part of the
+  0.5.0 minor already on main; all four crates stay at 0.5.0.
+
 - **0.5.0: grants place exclusions the way ikigai-fs and ikigai-http do** (a minor release: new
   public fields). A run's preopens and sockets now honor every exclusion its grants hold, read
   as the rest of the ecosystem reads it.

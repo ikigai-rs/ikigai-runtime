@@ -115,8 +115,9 @@ impl Space for ComponentSpace {
     }
 }
 
-/// The caller's own time limit: what remains of the issue context's `not_after`, as a host
-/// deadline (its exhaustion is a `Timeout`, R-D10).
+/// The caller's own time limit: what remains of the issue context's `not_after`, measured on the
+/// kernel's operational clock (ikigai-core 0.5's `Invocation::time_left`), as a host deadline
+/// (its exhaustion is a `Timeout`, R-D10).
 fn caller_limits(inv: &Invocation<'_>) -> Limits {
     match inv.time_left() {
         Some(left) => Limits::deadline(Deadline::host(left)),
