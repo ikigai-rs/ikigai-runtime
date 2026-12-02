@@ -235,6 +235,68 @@ async fn env_grants_exactly_the_named_value_from_the_host() {
 }
 
 #[tokio::test]
+async fn pure_app_refuses_fs_grants_that_would_cache_stale_file_contents() {
+    let root = jail("pure-fs");
+    let engine = ComponentEngine::new(Limits::fuel(u64::MAX)).unwrap();
+    let space = engine
+        .mount(
+            &Artifact::from_bytes(PROBE.to_vec()),
+            AppConfig::new("probe", World::App)
+                .pure()
+                .ceiling(Capability::root())
+                .host(AppHost {
+                    fs_root: Some(root.clone()),
+                    clock: Arc::new(FixedClock::at(1_700_000_000_000)),
+                    ..AppHost::default()
+                })
+                .limits(Limits::fuel(500_000_000)),
+        )
+        .await
+        .unwrap();
+    let probe = Probe {
+        kernel: Kernel::with_meta_renderer(Arc::new(space), Arc::new(PlainRenderer)),
+    };
+    let grant = format!("urn:cap:fs:read:{}/data", root.display());
+    let result = probe.try_("read-data", &[], &[&grant]).await;
+    let exclusion = format!("urn:cap:fs:read:-{}/data", root.display());
+    let deny_only = probe.try_("read-data", &[], &[&exclusion]).await;
+    // Root does not get a directory preopen. Use the clock export to verify that
+    // the call succeeds with root authority and its answer is not cached.
+    let root_request = Request::new(
+        Verb::Source,
+        Iri::parse("urn:runtime:app:probe:probe:clock").unwrap(),
+    );
+    let root_capability = Capability::root();
+    let root_result = probe
+        .kernel
+        .issue(root_request.clone(), &root_capability)
+        .await;
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(root_result.unwrap().bytes, b"ok: 1700000000");
+    assert!(!probe.kernel.is_cached(&root_request, &root_capability));
+    assert!(
+        deny_only.unwrap().starts_with("err:"),
+        "an exclusion grants no fs access"
+    );
+    match result {
+        Err(Error::Denied(message)) => {
+            for expected in [
+                "probe",
+                "pure",
+                "fs grant",
+                "not tracked",
+                "drop pure",
+                "urn:file:*",
+                "ikigai-fs",
+            ] {
+                assert!(message.contains(expected), "missing {expected}: {message}");
+            }
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn fs_read_preopens_read_only_and_write_needs_read_write_and_delete() {
     let root = jail("fs");
     let probe = Probe::mount(
