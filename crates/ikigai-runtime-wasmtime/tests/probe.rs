@@ -658,6 +658,21 @@ async fn pure_app_refuses_an_fs_grant() {
     let probe = Probe {
         kernel: Kernel::with_meta_renderer(Arc::new(space), Arc::new(PlainRenderer)),
     };
+    // A caller with no fs grant can still use the pure mount; its cached answer must not
+    // bypass the check for a different caller.
+    assert!(probe.run("read-data", &[], &[]).await.starts_with("err:"));
+    let root_call = probe
+        .kernel
+        .issue(
+            Request::new(
+                Verb::Source,
+                Iri::parse("urn:runtime:app:probe:probe:read-data").unwrap(),
+            ),
+            &Capability::root(),
+        )
+        .await
+        .unwrap_err();
+    assert!(root_call.to_string().contains("fs grant"), "{root_call}");
     for contents in ["inside the jail", "changed"] {
         std::fs::write(root.join("data/x.txt"), contents).unwrap();
         let err = probe.try_("read-data", &[], &[&grant]).await.unwrap_err();
