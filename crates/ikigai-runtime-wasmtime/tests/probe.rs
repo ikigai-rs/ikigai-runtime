@@ -246,6 +246,7 @@ async fn pure_app_refuses_fs_grants_that_would_cache_stale_file_contents() {
                 .ceiling(Capability::root())
                 .host(AppHost {
                     fs_root: Some(root.clone()),
+                    clock: Arc::new(FixedClock::at(1_700_000_000_000)),
                     ..AppHost::default()
                 })
                 .limits(Limits::fuel(500_000_000)),
@@ -257,18 +258,22 @@ async fn pure_app_refuses_fs_grants_that_would_cache_stale_file_contents() {
     };
     let grant = format!("urn:cap:fs:read:{}/data", root.display());
     let result = probe.try_("read-data", &[], &[&grant]).await;
-    let root_request = Request::new(
-        Verb::Source,
-        Iri::parse("urn:runtime:app:probe:probe:read-data").unwrap(),
-    );
-    let root_result = probe.kernel.issue(root_request, &Capability::root()).await;
     let exclusion = format!("urn:cap:fs:read:-{}/data", root.display());
     let deny_only = probe.try_("read-data", &[], &[&exclusion]).await;
-    let _ = std::fs::remove_dir_all(root);
-    assert!(
-        matches!(root_result, Err(Error::Denied(_))),
-        "root holds fs authority"
+    // Root does not get a directory preopen. Use the clock export to verify that
+    // the call succeeds with root authority and its answer is not cached.
+    let root_request = Request::new(
+        Verb::Source,
+        Iri::parse("urn:runtime:app:probe:probe:clock").unwrap(),
     );
+    let root_capability = Capability::root();
+    let root_result = probe
+        .kernel
+        .issue(root_request.clone(), &root_capability)
+        .await;
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(root_result.unwrap().bytes, b"ok: 1700000000");
+    assert!(!probe.kernel.is_cached(&root_request, &root_capability));
     assert!(
         deny_only.unwrap().starts_with("err:"),
         "an exclusion grants no fs access"

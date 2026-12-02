@@ -46,8 +46,9 @@ pub enum World {
     /// The WASI a grant unlocks, built per call from the effective grants through the
     /// grant → WASI plan (R-D3). Uncacheable unless the mount declares it pure, and never
     /// cacheable while it holds `clock:wall`, `random:secure` or a network grant. A pure
-    /// app refuses calls holding an `fs` grant: use kernel `urn:file:*` requests for
-    /// cacheable file reads, or do not declare the mount pure.
+    /// app refuses calls with a non-deny scoped `fs` grant. Use kernel `urn:file:*` requests
+    /// for cacheable file reads, or do not declare the mount pure. Calls with effective root
+    /// authority are answered without caching.
     App,
 }
 
@@ -70,9 +71,9 @@ pub struct AppConfig {
     /// Projected URNs declared Sinks (WIT has no effect annotation; purity is never guessed).
     pub sinks: BTreeSet<String>,
     /// The bundle's declaration that an `app`-world export is a pure function of its inputs,
-    /// so cacheable when it holds no clock, randomness or network grant. Calls holding an
-    /// `fs` grant are refused: drop `pure` or use kernel `urn:file:*` requests for file reads.
-    /// Never inferred.
+    /// so cacheable when it holds no clock, randomness or network grant. Calls with a non-deny
+    /// scoped `fs` grant are refused. Drop `pure` or use kernel `urn:file:*` requests for file
+    /// reads. Calls with effective root authority are answered without caching. Never inferred.
     pub pure: bool,
 }
 
@@ -463,13 +464,13 @@ impl MountedApp {
             ),
             World::App => {
                 let grants = Grants::from_capability(&capability);
-                let has_fs = match &grants {
-                    Grants::Root => true,
+                let has_scoped_fs = match &grants {
+                    Grants::Root => false,
                     Grants::Scoped(scopes) => scopes.iter().any(|scope| {
                         scope.starts_with("urn:cap:fs:") && !ikigai_core::is_deny_scope(scope)
                     }),
                 };
-                if self.config.pure && has_fs {
+                if self.config.pure && has_scoped_fs {
                     return Err(Error::Denied(format!(
                         "{}: a pure app cannot hold an fs grant because direct file reads are not tracked; drop pure or read files through the kernel using urn:file:* (golden-threaded by ikigai-fs)",
                         self.config.app
