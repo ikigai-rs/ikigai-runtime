@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Behavior change:** pure app mounts refuse calls holding an `fs` grant, including root
+  authority. Existing configurations using that combination must drop `pure` or read files
+  through the kernel with `urn:file:*` (golden-threaded by ikigai-fs). Direct WASI file reads
+  are not tracked and could otherwise return stale cached answers.
+
 - **0.5.0: moved to ikigai-core 0.5.7** (ledger #4636, the core 0.5 cascade, wave 2). The
   workspace now pins `ikigai-core = "0.5.7"` (clean reuse on by default) and moves with it to
   ikigai-module 0.8.0 and ikigai-http 0.9.0, their core-0.5 releases, so one ikigai-core is
