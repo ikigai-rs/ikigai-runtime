@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Behavior change:** a pure app session holding an `fs` grant is refused. Existing hosts with
+  this combination must drop `pure` or read files through the kernel (`urn:file:*`), where
+  ikigai-fs tracks dependencies for caching. Grants are attached per call, so the refusal occurs
+  when the effective session is created.
+
 - **0.5.0: moved to ikigai-core 0.5.7** (ledger #4636, the core 0.5 cascade, wave 2). The
   workspace now pins `ikigai-core = "0.5.7"` (clean reuse on by default) and moves with it to
   ikigai-module 0.8.0 and ikigai-http 0.9.0, their core-0.5 releases, so one ikigai-core is

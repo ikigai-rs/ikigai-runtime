@@ -633,3 +633,45 @@ async fn a_link_inside_a_preopen_cannot_leave_it() {
         "cap-std must refuse the escaping link: {answer:?}"
     );
 }
+
+/// A pure app used to cache a direct WASI file read after the file changed. The grant is
+/// attached at invocation, so the conflict is refused there, before the guest can read it.
+#[tokio::test]
+async fn pure_app_refuses_an_fs_grant() {
+    let root = jail("pure-cache");
+    let grant = format!("urn:cap:fs:read:{}", root.join("data").display());
+    let space = ComponentEngine::new(Limits::fuel(u64::MAX))
+        .unwrap()
+        .mount(
+            &Artifact::from_bytes(PROBE.to_vec()),
+            AppConfig::new("probe", World::App)
+                .pure()
+                .ceiling(Capability::root())
+                .host(AppHost {
+                    fs_root: Some(root.clone()),
+                    ..AppHost::default()
+                })
+                .limits(Limits::fuel(500_000_000)),
+        )
+        .await
+        .unwrap();
+    let probe = Probe {
+        kernel: Kernel::with_meta_renderer(Arc::new(space), Arc::new(PlainRenderer)),
+    };
+    for contents in ["inside the jail", "changed"] {
+        std::fs::write(root.join("data/x.txt"), contents).unwrap();
+        let err = probe.try_("read-data", &[], &[&grant]).await.unwrap_err();
+        let message = err.to_string();
+        for expected in [
+            "probe",
+            "pure",
+            "fs grant",
+            "drop pure",
+            "urn:file:*",
+            "ikigai-fs",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

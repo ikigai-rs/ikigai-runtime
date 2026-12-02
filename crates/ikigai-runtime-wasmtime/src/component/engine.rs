@@ -45,7 +45,8 @@ pub enum World {
     Endpoint,
     /// The WASI a grant unlocks, built per call from the effective grants through the
     /// grant → WASI plan (R-D3). Uncacheable unless the mount declares it pure, and never
-    /// cacheable while it holds `clock:wall`, `random:secure` or a network grant.
+    /// cacheable while it holds `clock:wall`, `random:secure` or a network grant. A pure app
+    /// refuses an `fs` grant; read files through the kernel for cacheable dependencies.
     App,
 }
 
@@ -68,7 +69,9 @@ pub struct AppConfig {
     /// Projected URNs declared Sinks (WIT has no effect annotation; purity is never guessed).
     pub sinks: BTreeSet<String>,
     /// The bundle's declaration that an `app`-world export is a pure function of its inputs,
-    /// so cacheable when it holds no clock, randomness or network grant. Never inferred.
+    /// so cacheable when it holds no clock, randomness or network grant. A pure app cannot
+    /// hold an `fs` grant: drop `pure` or read files through the kernel (`urn:file:*`).
+    /// Never inferred.
     pub pure: bool,
 }
 
@@ -459,6 +462,18 @@ impl MountedApp {
             ),
             World::App => {
                 let grants = Grants::from_capability(&capability);
+                let has_fs = match &grants {
+                    Grants::Root => true,
+                    Grants::Scoped(scopes) => scopes.iter().any(|scope| {
+                        scope.starts_with("urn:cap:fs:") && !ikigai_core::is_deny_scope(scope)
+                    }),
+                };
+                if self.config.pure && has_fs {
+                    return Err(Error::InvalidArgument {
+                        name: self.config.app.clone(),
+                        detail: "a pure app cannot hold an fs grant: direct file reads are not tracked for caching; drop pure or read files through the kernel (urn:file:*, golden-threaded by ikigai-fs)".into(),
+                    });
+                }
                 let plan = wasi_plan(&grants).map_err(refused)?;
                 let root = matches!(grants, Grants::Root);
                 let shape = LinkShape {
