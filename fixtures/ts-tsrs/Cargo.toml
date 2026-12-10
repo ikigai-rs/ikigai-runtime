@@ -22,6 +22,10 @@ crate-type = ["cdylib", "rlib"]
 tsrs_ast = "=7.1.0-beta.tsrs1"
 tsrs_compiler = "=7.1.0-beta.tsrs1"
 tsrs_core = "=7.1.0-beta.tsrs1"
+# Not used directly: pinned because tsrs_tsoptions =7.1.0-beta.tsrs1 asks for any later
+# tsrs_diagnostics prerelease, and 7.1.0-rc.3 removed a constant it names (ledger #4865's CI).
+# beta.tsrs8 is the release the fixture last built against.
+tsrs_diagnostics = "=7.1.0-beta.tsrs8"
 tsrs_execute = "=7.1.0-beta.tsrs1"
 tsrs_vfs = "=7.1.0-beta.tsrs1"
 
