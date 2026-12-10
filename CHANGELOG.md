@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **wasmtime floors raised to 50.0.4, and our lock moves to 50.0.4** (ledger #4865, security
+  minimum). The workspace now requires `wasmtime`, `wasmtime-wasi` and `wasmtime-wasi-http`
+  `"50.0.4"`, not `"50.0.0"`, so a consumer's lock can no longer resolve a release that carries
+  the 14 advisories fixed in 50.0.3 (RUSTSEC-2026-0420 to -0424, -0566 to -0573 and -0587;
+  ledger #4188, lock moved in PR 23) or the 18 fixed in 50.0.4 (wasmtime: RUSTSEC-2026-0633 to
+  -0644 and -0646 to -0648; wasmtime-wasi-http: RUSTSEC-2026-0629, -0631 and -0632). Our own
+  lock moves from 50.0.3 to 50.0.4, so the runtime now builds a different wasmtime: the wasmtime,
+  wasmtime-internal, pulley and wiggle 50.0.x crates and cranelift 0.137.3 to 0.137.4. Nothing
+  else moves. The ceiling is still `<51.0.0`.
+
 - **Behavior change:** pure app mounts refuse calls holding a non-deny scoped `fs` grant.
   Existing configurations using that combination must drop `pure` or read files
   through the kernel with `urn:file:*` (golden-threaded by ikigai-fs). Direct WASI file reads

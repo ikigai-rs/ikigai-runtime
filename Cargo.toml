@@ -60,19 +60,24 @@ anyhow = "1"
 blake3 = "1"
 
 # wasmtime is PINNED TO ONE MAJOR and bumped monthly ON PURPOSE (R-D17). wasmtime ships a
-# breaking major about the 20th of each month; `^50.0.0` is a caret, so it is a CEILING below
+# breaking major about the 20th of each month; `^50.0.4` is a caret, so it is a CEILING below
 # 51 (field guide rule 5) — the bump is a recipe-driven PR with `lock-diff` in its description
 # and the fixture suite as its gate. wasmtime 50 makes `Config::async_support` a no-op, so the
 # core-module tier never calls it and runs fully synchronously.
-wasmtime = "50.0.0"
+# The floor is 50.0.4, not 50.0.0, for security (`^50.0.4` means `>=50.0.4, <51.0.0`), so a
+# consumer's lock cannot keep a vulnerable release. It excludes the 14 advisories 50.0.3 fixes
+# (RUSTSEC-2026-0420 to -0424, -0566 to -0573 and -0587; ledger #4188) and the 18 that 50.0.4
+# fixes (RUSTSEC-2026-0629, -0631, -0632, -0633 to -0644 and -0646 to -0648; ledger #4865).
+# All three wasmtime crates share this floor.
+wasmtime = "50.0.4"
 # wasmtime-wasi carries the WASI p1 path (`p1`, the core-module tier's third convention) and p2
 # (the component tier); it moves in lockstep with wasmtime's major. `default-features = false`
 # here (not on the member) so the member names exactly what it takes; p3 is the member's `p3`
 # feature, built on stable by CI's `features` job since Rust 1.100.0 (R-D17).
-wasmtime-wasi = { version = "50.0.0", default-features = false }
+wasmtime-wasi = { version = "50.0.4", default-features = false }
 # wasmtime-wasi-http moves with wasmtime's major too. `default-features = false` drops
 # `default-send-request` (wasmtime's own HTTP client, R-D5 rules it out) and p3.
-wasmtime-wasi-http = { version = "50.0.0", default-features = false }
+wasmtime-wasi-http = { version = "50.0.4", default-features = false }
 # The HTTP method table `wasi:http` requests are mapped through (`Method::{iri, verb}`), so
 # the runtime and ikigai-http cannot disagree. 0.6.0 is the release on ikigai-core 0.3.0.
 # 0.7.0 makes `Method` `#[non_exhaustive]` and has HTTP writes require `urn:cap:kernel:cut`
