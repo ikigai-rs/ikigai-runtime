@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Lock moves for the non-wasmtime advisories** (ledger #4896). `serde_json` 1.0.154 to 1.0.157
+  (RUSTSEC-2026-0649, -0650, -0659) and `rustix` 1.1.5 to 1.1.6 (RUSTSEC-2026-0486); nothing
+  else moves, and no manifest floor changes. Still open, with no patched release reachable:
+  `heapless` 0.7.17 (RUSTSEC-2026-0574 to -0582) and `atomic-polyfill` 1.0.3 (RUSTSEC-2023-0089),
+  both pulled in only by `postcard` under `cranelift-codegen` 0.137.4 (wasmtime's compiler);
+  postcard 1.2.0 still depends on heapless 0.7, so we wait on an upstream release.
+
 - **wasmtime floors raised to 50.0.4, and our lock moves to 50.0.4** (ledger #4865, security
   minimum). The workspace now requires `wasmtime`, `wasmtime-wasi` and `wasmtime-wasi-http`
   `"50.0.4"`, not `"50.0.0"`, so a consumer's lock can no longer resolve a release that carries
