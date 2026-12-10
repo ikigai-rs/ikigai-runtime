@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **wasmtime floors raised to 50.0.3** (ledger #4865, security minimum). The workspace now
+  requires `wasmtime`, `wasmtime-wasi` and `wasmtime-wasi-http` `"50.0.3"`, not `"50.0.0"`, so a
+  consumer's lock can no longer resolve the releases with RUSTSEC-2026-0420 and thirteen more
+  guest-to-host advisories (ledger #4188). Our own lock was already on 50.0.3 (#23), so nothing
+  we build changes.
+
 - **Behavior change:** pure app mounts refuse calls holding a non-deny scoped `fs` grant.
   Existing configurations using that combination must drop `pure` or read files
   through the kernel with `urn:file:*` (golden-threaded by ikigai-fs). Direct WASI file reads
