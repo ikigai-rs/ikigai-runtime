@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **heapless and atomic-polyfill leave the graph** (ledger #4910). The lock moves to
+  `ikigai-module` 0.8.1, which takes postcard without its default features, so heapless 0.7.17
+  (RUSTSEC-2026-0574 to -0582) and atomic-polyfill 1.0.3 (RUSTSEC-2023-0089) are no longer
+  resolved. Lock only; no manifest floor changes and the shipped graph is unchanged.
+
 - **Lock moves for the non-wasmtime advisories** (ledger #4896). `serde_json` 1.0.154 to 1.0.157
   (RUSTSEC-2026-0649, -0650, -0659) and `rustix` 1.1.5 to 1.1.6 (RUSTSEC-2026-0486); nothing
   else moves, and no manifest floor changes. Still open, and not ours to fix: `heapless` 0.7.17
