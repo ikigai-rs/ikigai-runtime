@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Lock moves for the non-wasmtime advisories** (ledger #4896). `serde_json` 1.0.154 to 1.0.157
+  (RUSTSEC-2026-0649, -0650, -0659) and `rustix` 1.1.5 to 1.1.6 (RUSTSEC-2026-0486); nothing
+  else moves, and no manifest floor changes. Still open, and not ours to fix: `heapless` 0.7.17
+  (RUSTSEC-2026-0574 to -0582, all patched in heapless 0.9.4 and later) and `atomic-polyfill`
+  1.0.3 (RUSTSEC-2023-0089). heapless is turned on by postcard's default feature `heapless-cas`,
+  and the only crate in our graph that asks for postcard's defaults is `ikigai-module` 0.8.0
+  (`cranelift-codegen` and `ikigai-module-abi` both use `default-features = false`).
+  atomic-polyfill comes in through heapless only on targets without native compare-and-swap
+  (avr, riscv32i, riscv32imc, thumbv6m, xtensa-esp32s2), none of which we build for. The fix is
+  `default-features = false` on ikigai-module's postcard dependency, as `ikigai-module-abi`
+  already does. Nothing in the graph uses heapless types, so the affected code is not reached
+  by what we ship.
+
 - **wasmtime floors raised to 50.0.4, and our lock moves to 50.0.4** (ledger #4865, security
   minimum). The workspace now requires `wasmtime`, `wasmtime-wasi` and `wasmtime-wasi-http`
   `"50.0.4"`, not `"50.0.0"`, so a consumer's lock can no longer resolve a release that carries
