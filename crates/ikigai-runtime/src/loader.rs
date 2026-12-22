@@ -189,6 +189,27 @@ mod tests {
         assert_eq!(k.engine.as_str(), "wasmtime-50-aarch64");
     }
 
+    /// `docs/design/trust-set.md` names a bundle's artifact in its signed statement by this
+    /// tagged digest and relies on it being compared as written. Pin both facts: the form is
+    /// `blake3:` followed by 64 lowercase hex digits, and the same digest spelled in uppercase
+    /// is another name, so a statement that does not carry the canonical spelling is refused at
+    /// load rather than matched loosely.
+    #[test]
+    fn a_digest_is_lowercase_tagged_hex_and_compared_as_written() {
+        let bytes = b"\0asm\x01\0\0\0".to_vec();
+        let digest = ArtifactDigest::of(&bytes);
+        let hex = digest.as_str().strip_prefix("blake3:").expect("tagged");
+        assert_eq!(hex.len(), 64);
+        assert!(hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        let upper = ArtifactDigest::from_tagged(format!("blake3:{}", hex.to_ascii_uppercase()));
+        assert!(matches!(
+            Artifact::sink(upper, bytes),
+            Err(LoadError::DigestMismatch { .. })
+        ));
+    }
+
     struct Atoms(Vec<u8>);
 
     impl crate::HostResolver for Atoms {

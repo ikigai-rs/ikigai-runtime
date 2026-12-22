@@ -1,0 +1,695 @@
+# One trust set and one signed shape for bundles, scripts and UI arrangements
+
+Status: design spike (ledger #5197), 2026-12-22. Nothing here is built. The only code that comes
+with this document is one test that pins a fact the design relies on (see
+[Tests](#tests-that-would-prove-it)).
+
+## Contents
+
+1. [The problem](#the-problem)
+2. [What already exists](#what-already-exists)
+3. [Names](#names)
+4. [Resource map](#resource-map)
+5. [Where the trust set lives](#where-the-trust-set-lives)
+6. [Adding, rotating and removing a signer](#adding-rotating-and-removing-a-signer)
+7. [The signed shape](#the-signed-shape)
+8. [Verification, with ikigai-sign's calls](#verification-with-ikigai-signs-calls)
+9. [Refusals and their sentences](#refusals-and-their-sentences)
+10. [What a signature never does](#what-a-signature-never-does)
+11. [Capabilities](#capabilities)
+12. [Caching](#caching)
+13. [Failure modes](#failure-modes)
+14. [Tokens](#tokens)
+15. [Tests that would prove it](#tests-that-would-prove-it)
+16. [Migration](#migration)
+17. [Follow-on items, per consumer](#follow-on-items-per-consumer)
+18. [Decisions for Brian](#decisions-for-brian)
+
+Line references to other crates are to the versions this repository's lock resolves or the
+newest version published to crates.io on 2026-12-22. They are read from the crates.io sources:
+ikigai-sign 0.7.1, ikigai-script 0.7.0, ikigai-secret 0.6.0, ikigai-core 0.5.18,
+ikigai-embedded 0.7.0, ikigai-lisp 0.7.0, ikigai-layers 0.14.1 and ikigai-ui 0.7.0. Paths without
+a crate name are in this repository.
+
+## The problem
+
+Three kinds of work reach a host from outside it, and each kind needs an answer to the same
+question: whose work does this host accept?
+
+1. **Bundles.** These are this repository's signed bundle graphs. A bundle names an artifact
+   digest, a world, a declared grant ceiling, budgets and a publisher. The README lists
+   "Bundles, signing and the shell (R3c)" as not yet built (`README.md:45-47`). The loader
+   already names an artifact by digest and checks its bytes
+   (`crates/ikigai-runtime/src/loader.rs:141-163`). Nothing yet says who may vouch for that
+   digest.
+2. **Published scripts** (ikigai-script). A script runs under the least of what it declares,
+   what its publisher held at publish and the host's ceiling (ikigai-script
+   `src/authority.rs:21-44`). Scripts are published by a Sink on the host itself. No script
+   arrives signed from elsewhere yet, and "signed elevation" is listed as not in this version
+   (ikigai-script `README.md:551-556`, "Not in this version").
+3. **UI arrangements** (decided 2026-12-22, not built). An arrangement is a named set of
+   screens, slots, flows and setting defaults that a host loads from a directory, a URL or a
+   git repository. A data-only arrangement loads when a signer the host trusts signed it. An
+   arrangement that contains a program is an application document. It lands as a draft, and a
+   person publishes it.
+
+If each consumer invents its own trust list, a host operator configures trust in three places,
+and the three verification paths drift. This document designs one trust set that a host
+configures, and one signed shape that all three kinds share. That gives one place to say whom
+the host trusts and one verification path.
+
+## What already exists
+
+These are the facts the design builds on. Each one was read from the file named.
+
+- **ikigai-sign signs bytes and verifies them through an endpoint.** Its public surface is
+  `space()`, which binds `urn:sign:sign` and `urn:sign:verify` (ikigai-sign
+  `src/lib.rs:1661-1666`), and the constants `SPACE_ID` (`:1654`) and `CAP_SIGN` (`:155`).
+  It also publishes the `SIG_*` term IRIs (`:169-212`) and the `multikey` module (`:121`).
+  There is no public Rust function that verifies. A host issues `urn:sign:verify` through a
+  kernel.
+- **`urn:sign:verify` takes three arguments.** `in` is the bytes, `sig` is the signature
+  graph in Turtle, and `key` is the IRI of an SPKI public key, resolved through the kernel
+  (ikigai-sign `src/lib.rs:1794-1811`). Only `urn:` and `file:` key IRIs are accepted
+  (`:1960`, `:1968-1991`).
+- **A bad signature is `Ok`, not `Err`.** The answer is `text/plain` reading `valid: signed by
+  … (algorithm …)` or `invalid: <reason>` (ikigai-sign `src/lib.rs:966-989`). Only a malformed
+  graph or an unusable key is an `Err` (`:991-995`). A caller that checks only for `Ok`
+  accepts forgeries. ikigai-layers reads the prefix `valid:` (ikigai-layers
+  `src/onboard/apply.rs:265`). ikigai-lisp reads the prefix `valid` without the colon
+  (ikigai-lisp `src/lib.rs:887`); that works only because `invalid` does not start with
+  `valid`.
+- **Verification uses the caller's key, never the graph's.** The `sig:signer` field in the
+  graph is informational. A provided key that is not the graph's signer gets the verdict
+  `invalid: provided public key (…) is not the graph's signer (…)` (ikigai-sign
+  `src/lib.rs:1068`).
+- **ikigai-sign has no domain or context argument.** The signature covers exactly the bytes in
+  `in`, as a SHA-256 `sig:contentHash` (ikigai-sign `src/lib.rs:996-1013`). It signs those
+  bytes, not a canonical form of a graph (ikigai-sign `README.md`, "The signature is over the
+  record's bytes"). Any separation between kinds must therefore be inside the signed bytes.
+- **The signature graph has no timestamp, nonce or audience.** A signed thing replays. That
+  is stated for ikigai-lisp's signed programs at ikigai-lisp `src/lib.rs:816-819`.
+- **A code-signing trust set already ships.** ikigai-embedded's `--code-signer` flag
+  (repeatable) sets a list of public-key IRIs (ikigai-embedded `src/lib.rs:2186-2200`,
+  `:2247`). The keys are served as `urn:codekey:{file}` from `<config home>/code-signers`
+  (`:2149-2176`, `:2275-2290`, `:2288-2296`). ikigai-lisp's `run_signed(trusted)` refuses a key
+  that is not in the list with `Denied` "key `{key}` is not in this host's code-signing trust
+  set" (ikigai-lisp `src/lib.rs:835`, `:869-872`). It anchors trust on the key's IRI, so
+  "whoever can write that resource can swap the key" (`:823-825`).
+- **The config home is defined once, in core.** It is `$XDG_CONFIG_HOME/ikigai`, or
+  `$HOME/.config/ikigai` (ikigai-core `src/config.rs:52-61`). Core also defines layered
+  per-app files, `<config home>/{stem}` then `<config home>/{app}.{stem}`, merged key by key
+  with the later file winning (`:189-211`).
+- **ikigai-script already has a canonical form and a draft state.** `Version::canonical()`
+  frames a version as `ikigai-script/1`, its language, its sorted `requires` lines, an
+  optional budget, a blank line and the source. `Version::digest()` is `sha256:` and 64
+  lowercase hex digits over that form (ikigai-script `src/model.rs:130-189`). The states are
+  `Draft`, `Published` and `Retired`. A draft is private to its author (`:88-101`), and
+  running one is `Conflict` (ikigai-script `src/endpoints.rs:1196-1210`). A publish that
+  declares a scope its publisher does not hold is `Denied` (ikigai-script
+  `src/authority.rs:552`, `src/endpoints.rs:742-744`). The run's authority is
+  `authority::effective(declared, granted, exclusions, ceiling)` (ikigai-script
+  `src/authority.rs:676-703`).
+- **The runtime's artifact digest is `blake3:` and 64 lowercase hex digits, compared as
+  written.** `ArtifactDigest::of` formats it (`crates/ikigai-runtime/src/loader.rs:19-21`), and
+  `Artifact::sink` compares the claimed and actual digests with `!=` on the strings
+  (`:110-120`). The test this spike adds pins both facts.
+- **The runtime's budgets are a meet.** The effective budget is the minimum of the grant, the
+  bundle, the host and the caller (`crates/ikigai-runtime/src/limits.rs:4-9`), and a mount's
+  limits are a ceiling a caller cannot lift (`crates/ikigai-runtime-wasmtime/tests/jail.rs:398-401`).
+  The `app` world's WASI is built from `ceiling ∩ caller`
+  (`crates/ikigai-runtime-wasmtime/src/component/mod.rs:10-12`).
+- **Key custody belongs to ikigai-secret.** `urn:secret:generate` mints an Ed25519 key pair as
+  PKCS8 and SPKI PEM, the encodings ikigai-sign reads (ikigai-secret `src/lib.rs:15-24`).
+  This design never stores a private key.
+- **Core's refusal classes.** `InvalidArgument` asks whether the argument itself is usable.
+  `NotFound` asks whether the thing exists. `Denied` asks whether this capability may do it.
+  `Conflict` asks whether the state permits it (ikigai-core `src/error.rs:190-202`).
+
+## Names
+
+- **Trust set.** The host's one list of signers it trusts, and for what. A host has at most one.
+- **Signer.** One public key the host trusts, with the publisher name it speaks for, the kinds
+  and sources it is trusted for, and the ceiling its work may ever hold on this host. A signer
+  is identified by its **signer id**: `sha256:` and 64 lowercase hex digits over the key's
+  SPKI DER encoding. The id depends only on the key, works for every algorithm ikigai-sign
+  supports, and an operator can compute it with ordinary tools
+  (`openssl pkey -pubin -in key.pem -outform DER | sha256sum`).
+- **Kind.** What a signed thing is: `bundle`, `script` or `arrangement`. A signer is trusted
+  for a set of kinds, never for "anything".
+- **Source.** Where the host fetched the thing from. There are three source forms:
+  - `dir:` followed by an absolute path, for a directory on this machine;
+  - `url:` followed by an `https:` URL prefix;
+  - `git:` followed by a repository URL.
+
+  A signer is trusted for a set of source prefixes. The source is never part of what is
+  signed: the same work may be mirrored anywhere. The source limits where this host will
+  take a given signer's word.
+- **Statement.** The signed shape: a short text document that names the content by digest,
+  the publisher, the signer and the declared ceiling, under a domain line for its kind. It
+  is described [below](#the-signed-shape).
+- **Signature.** ikigai-sign's signature graph over the statement's exact bytes.
+- **Signed package.** What a source serves: the content, its statement and the statement's
+  signature.
+
+## Resource map
+
+All names are singular and type-first, with a keyed partition after the type.
+
+| Name | What it is | Atom or composition | Verbs |
+|---|---|---|---|
+| `urn:iki:trust:signer:id:{id}` | One signer entry: its key, publisher, kinds, sources, ceiling and optional `replaces`. | Atom, holds state | Source, Sink (add or update), Delete (remove) |
+| `urn:iki:trust:signer:id:{id}:key` | That signer's public key as SPKI PEM, served from the entry so it can be passed to `urn:sign:verify` as `key=`. | Composition: a view of the signer atom | Source |
+| `urn:iki:trust:set` | The whole trust set: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
+| `urn:iki:trust:set:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:set` | Source |
+| `urn:iki:statement:digest:{hex}` | One signed statement, named by the SHA-256 of its bytes, the same digest ikigai-sign puts in `sig:contentHash`. Write-once. | Atom, holds content | Source, Sink (write-once) |
+| `urn:iki:trust:check:kind:{kind}` | The one verification action: given a statement, its signature, the source and the content digest the consumer computed, it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
+
+The signer atoms are the only state. In the design recommended under
+[Decisions](#decisions-for-brian), they are stored in one file (see the next section), so
+`urn:iki:trust:set`'s version changes whenever any signer changes. Statements are
+content-addressed. The check holds no state of its own.
+
+The answer of `urn:iki:trust:check:kind:{kind}` is a small record, not just a yes:
+
+- the kind, the content digest and the statement digest;
+- the signer id and the publisher;
+- the declared ceiling and, for a bundle, the world and the budgets;
+- the signer's ceiling on this host.
+
+A consumer takes the authority it runs under from this record (see
+[What a signature never does](#what-a-signature-never-does)). It never takes authority from
+the statement alone.
+
+## Where the trust set lives
+
+The trust set is one file: `<config home>/trust-set.toml`, where the config home is ikigai-core's
+`config_home()` (ikigai-core `src/config.rs:52-61`). The file is **not layered**: there is no
+`{app}.trust-set.toml`. Core's layering merges key by key with the later file winning
+(`:189-211`), so an app file could add trust that the shared file does not grant. Whether to
+allow an app file that may only narrow trust is Decision 2.
+
+```toml
+# <config home>/trust-set.toml
+format = 1
+
+[[signer]]
+id = "sha256:3b1f…"                      # checked against the key on every load
+publisher = "urn:iki:publisher:name:acme" # the name this key speaks for
+kinds = ["arrangement"]
+sources = ["git:https://github.com/acme/ui-configs", "dir:/srv/arrangements"]
+ceiling = []                              # scopes this signer's work may ever hold here
+key = """
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA…
+-----END PUBLIC KEY-----
+"""
+# replaces = "sha256:…"                   # set while rotating, see below
+```
+
+The key is inline. ikigai-lisp anchors trust on a key IRI and warns that "whoever can write that
+resource can swap the key" (ikigai-lisp `src/lib.rs:823-825`). Putting the key in the trust set
+itself means the only way to change a trusted key is to change the trust set. The host serves
+each key as `urn:iki:trust:signer:id:{id}:key`, a `urn:` IRI that ikigai-sign accepts
+(ikigai-sign `src/lib.rs:1960`), in the same way ikigai-embedded serves `urn:codekey:{file}`
+openly (ikigai-embedded `src/lib.rs:2155-2176`).
+
+**A host with no trust set accepts nothing on a signature alone.** If the file does not exist,
+the trust set is empty. Every check refuses as `Denied` with this sentence:
+
+> This host trusts no signers, so it accepts nothing on a signature alone. There is no trust
+> set at {path}. Add a signer to accept signed work.
+
+That refusal covers every bundle, every imported script and every data-only arrangement that
+would load only because it is signed. It does not affect work a person on this host publishes
+directly, such as a script published with a Sink on `urn:script:{name}`. That work never needed
+a signature.
+
+A trust set file that exists but cannot be read or parsed is treated the same way as no file,
+fail closed, and the refusal names the file and the reason (see
+[Failure modes](#failure-modes)). The host never accepts part of a broken file.
+
+## Adding, rotating and removing a signer
+
+All three are writes to `urn:iki:trust:signer:id:{id}`. A write rewrites the file atomically
+(write a temporary file, then rename it) under an `if-version` precondition on the set's version.
+A concurrent edit makes the write `Conflict`, as ikigai-script's `if-version` does (ikigai-script
+`src/endpoints.rs:759-767`). An operator may also edit the file by hand. The host rereads it when
+it changes, and either way the set's version changes.
+
+**Add.** Sink a signer entry. The host computes the id from the key and refuses an entry whose
+stated id differs (`InvalidArgument` on `id`). Adding an id that is already present is
+`Conflict`; to change an entry, Sink it again with `if-version`.
+
+**Rotate.** A rotation is two signers for a while. Add the new key as its own entry with
+`replaces = "<old id>"`. Each key stays trusted for exactly what its own entry says. Then
+remove the old entry once its work has been re-signed. During the overlap, the host accepts
+work signed by either key. `replaces` is informational: it lets the host report "signed by a
+key that is being replaced" and never widens anything. A new key is not trusted for more than
+its own entry states.
+
+**Remove.** Delete the entry. Deleting an id that is not present is `NotFound`. A removed
+signer's work is refused from the next check on, with the unknown-signer sentence.
+
+**What happens to work the signer already signed, and to work that is already loaded.** The
+rule is: whatever was accepted on a signature alone falls with the signature, and whatever a
+person published stays published.
+
+- **Data-only arrangements and bundles loaded on that signature.** They were accepted only
+  because the signer was trusted. When the set's version changes, the host checks each loaded
+  item again and unloads any that no longer pass. It reports each unload in one line, naming
+  the item and the signer. Decision 5 covers whether to unload at once or at the next reload.
+- **Application documents and imported scripts.** These landed as drafts, and a person
+  published them. That publish was the person's act, so it stands. The host records which
+  signer vouched for the draft, so an operator can find everything a removed signer once
+  vouched for.
+- **Rotation does not disturb anything.** The old entry is still present until it is
+  removed, so nothing it signed is rechecked into a refusal until then.
+
+## The signed shape
+
+### The statement
+
+One statement form serves all three kinds. A statement is UTF-8 text: one field per line,
+`<field> <value>`, each line ending with a line feed, no trailing whitespace, and fields in the
+fixed order below. Multi-valued fields repeat the field name, one value per line, sorted by byte
+order. A field the format does not define is refused, never ignored. The text sits between the
+signature and the content, so there is no escaping: no value contains a line feed, and a scope
+or IRI contains no whitespace.
+
+```text
+ikigai-signed/1 {kind}               ← the domain line
+digest {tagged content digest}
+name {the name it is offered under}
+publisher {publisher IRI}
+signer {signer id}
+ceiling {urn:cap: scope}             ← zero or more, sorted
+world {endpoint|app}                 ← bundle only
+fuel {units}                         ← bundle only, optional
+memory {bytes}                       ← bundle only, optional
+time {milliseconds}                  ← bundle only, optional
+```
+
+An example for a bundle:
+
+```text
+ikigai-signed/1 bundle
+digest blake3:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+name probe
+publisher urn:iki:publisher:name:acme
+signer sha256:3b1f…
+ceiling urn:cap:fs:read:/data
+ceiling urn:cap:net:connect:api.example.org:443
+world app
+fuel 50000000
+memory 67108864
+```
+
+**The domain line.** The first line is the domain string for the kind, so it is part of the
+signed bytes. The three domain strings are:
+
+- `ikigai-signed/1 bundle`
+- `ikigai-signed/1 script`
+- `ikigai-signed/1 arrangement`
+
+A verifier checking a bundle requires the first line to be exactly `ikigai-signed/1 bundle`.
+A statement signed as a script cannot be presented as a bundle, because changing its first
+line changes the signed bytes and the signature no longer verifies. The prefix
+`ikigai-signed/1` also keeps statements apart from the other bytes the same key might sign.
+ikigai-script's content form starts with `ikigai-script/1` (ikigai-script
+`src/model.rs:133`, `:145`). A Lisp program or a PROV-O record does not start with
+`ikigai-signed/1` and fails the statement parse. Decision 7 covers whether a key may also
+appear in the code-signing list.
+
+**Why the signer id is inside the statement.** The host reads the statement's `signer` line,
+looks up that id in the trust set, and verifies with the trusted key from that entry. If the
+signature graph was made with another key, ikigai-sign answers `invalid` (ikigai-sign
+`src/lib.rs:1068`). The host never parses the signature graph itself and never reads
+`sig:signer`.
+
+**Why the publisher is inside the statement.** It must equal the signer entry's `publisher`.
+A key speaks only for the publisher its entry names, so a key trusted for Acme cannot sign
+work that claims to be Globex's.
+
+### The content digest, per kind
+
+Each kind keeps the content name it already has. The statement carries that name tagged with
+its algorithm, and the consumer recomputes it from the bytes it fetched. A mismatch is a
+refusal (see below). One statement form serves all three kinds. There is deliberately no
+single canonical form for the content, because two of the three kinds already have one, and
+a third would give the same content two names.
+
+| Kind | Digest | Computed over | Already defined at |
+|---|---|---|---|
+| `bundle` | `blake3:` and 64 lowercase hex digits | The component or core module's exact bytes | `crates/ikigai-runtime/src/loader.rs:19-21` |
+| `script` | `sha256:` and 64 lowercase hex digits | `Version::canonical()`: language, sorted `requires`, optional budget, source | ikigai-script `src/model.rs:130-189` |
+| `arrangement` | `sha256:` and 64 lowercase hex digits | The arrangement document's exact bytes. An arrangement is one document; anything it references (an asset, a program) is named inside it by its own digest. | New, Decision 4 |
+
+Digests are compared as written, so the statement must carry the lowercase spelling. The test
+`a_digest_is_lowercase_tagged_hex_and_compared_as_written`
+(`crates/ikigai-runtime/src/loader.rs:198`) pins that for the bundle digest, and the doctest
+on ikigai-script's `Version::digest` pins it for scripts (ikigai-script `src/model.rs:161-178`).
+
+**The declared ceiling, per kind.**
+
+- **Bundle.** The `ceiling` lines are the bundle's declared grant ceiling. `world`, `fuel`,
+  `memory` and `time` are the bundle's budgets, which join the runtime's existing meet
+  (`crates/ikigai-runtime/src/limits.rs:4-9`).
+- **Script.** The `ceiling` lines must equal the version's `requires`, which the digest
+  already covers. A mismatch is `InvalidArgument` on `ceiling`.
+- **Arrangement.** The `ceiling` lines are what the arrangement's programs need. A data-only
+  arrangement declares none.
+
+### The signed package
+
+A source serves three files side by side, under one stem:
+
+- `{stem}`: the content. For a bundle this is the `.wasm` file; for a script, the version as
+  ikigai-script stores it; for an arrangement, the document.
+- `{stem}.statement`: the statement's exact bytes.
+- `{stem}.statement.sig.ttl`: ikigai-sign's signature graph over the statement.
+
+A publisher makes the signature with `urn:sign:sign`, with `in` set to the statement and `key`
+set to their private key resource. That needs `urn:cap:sign` (ikigai-sign `src/lib.rs:155`,
+`:1754`). The key stays in ikigai-secret or wherever the publisher keeps it.
+
+## Verification, with ikigai-sign's calls
+
+`urn:iki:trust:check:kind:{kind}` takes four arguments: `statement` (the bytes), `sig` (the
+graph), `source` (where the consumer fetched them) and `digest` (the content digest the
+consumer computed from the bytes it fetched). It runs these steps in order and stops at the
+first refusal.
+
+1. **Is there a trust set?** If not, refuse with the no-trust-set sentence.
+2. **Is a signature present?** A missing or empty `sig` is a refusal.
+3. **Parse the statement.** If it is malformed, refuse as `InvalidArgument` on `statement`.
+4. **Is the domain line for this kind?** If the first line is another kind's domain string,
+   refuse with the other-kind sentence.
+5. **Is the signer known?** Look up the `signer` id in the trust set. If it is absent, refuse
+   with the unknown-signer sentence.
+6. **Is the signer trusted for this kind and this source?** If not, refuse. Then check that
+   the `publisher` line equals the entry's publisher.
+7. **Does the signature verify?** Issue ikigai-sign's verify through the kernel. This is the
+   call ikigai-lisp already makes (ikigai-lisp `src/lib.rs:877-885`) and ikigai-layers makes
+   (ikigai-layers `src/onboard/apply.rs:253-264`):
+
+   ```rust
+   let verify = Request::new(
+       Verb::Source,
+       Iri::parse("urn:sign:verify").expect("a constant IRI"),
+   )
+   .with_arg("in", ArgRef::Inline(statement_bytes))
+   .with_arg("sig", ArgRef::Inline(sig_graph_bytes))
+   .with_arg("key", ArgRef::Inline(format!("urn:iki:trust:signer:id:{id}:key").into_bytes()));
+   let answer = inv.issue(verify).await?; // an Err is a malformed graph or key
+   let verdict = String::from_utf8_lossy(&answer.bytes);
+   if !verdict.starts_with("valid:") {
+       // refuse: the signature does not verify
+   }
+   ```
+
+   The host mounts `ikigai_sign::space()` (ikigai-sign `src/lib.rs:1661`) and its own trust
+   space in the kernel the check runs in, as ikigai-embedded does for `urn:lisp:run`
+   (ikigai-embedded `src/lib.rs:2155-2176`). The comparison is on `valid:`, with the colon,
+   as in ikigai-layers. An `Err` from `urn:sign:verify` (a graph with two signature nodes, an
+   unreadable key) is passed on as `InvalidArgument` on `sig`. Decision 6 is about replacing
+   the prefix comparison with a typed verdict.
+8. **Does the content match?** If the `digest` argument does not equal the statement's
+   `digest` line, refuse with the digest-mismatch sentence.
+9. **Answer** the record described under [Resource map](#resource-map).
+
+Steps 1 to 6 run before any cryptography and before the key is resolved, so a stranger's
+statement costs the host no verification.
+
+## Refusals and their sentences
+
+Every refusal names the thing refused and, where there is one, what to do about it. The
+sentences use no backticks or other Markdown punctuation, because ACCESSIBILITY.md records
+that as a current failure in this repository's grant messages (`ACCESSIBILITY.md:76`, the row
+"Plain-text names avoid Markdown punctuation"). `{kind}` is spelled as a word in sentences: a
+bundle, a script, an arrangement.
+
+| Condition | Class | Sentence |
+|---|---|---|
+| No trust set, or an unreadable one | `Denied` | This host trusts no signers, so it accepts nothing on a signature alone. There is no trust set at {path}. Add a signer to accept signed work. (An unreadable file uses: The trust set at {path} could not be read ({reason}), so this host accepts nothing on a signature alone until it is fixed.) |
+| Missing signature | `Denied` | {name} from {source} has no signature, and this host accepts {kind} from outside only when a signer it trusts signed it. |
+| Malformed statement | `InvalidArgument` (`statement`) | The statement for {name} is not a valid signed statement: {what is wrong, naming the line}. |
+| A signature for another kind | `InvalidArgument` (`statement`) | {name} was signed as {other kind}, not as {kind}, so it cannot be accepted as {kind}. |
+| Unknown signer | `Denied` | {name} is signed by {signer id}, which is not in this host's trust set. |
+| Signer not trusted for this kind | `Denied` | {signer id} ({publisher}) is trusted here for {kinds it has}, not for {kind}, so {name} is refused. |
+| Signer not trusted for this source | `Denied` | {signer id} ({publisher}) is not trusted for work fetched from {source}, so {name} is refused. |
+| Publisher does not match the signer | `Denied` | {name} names {claimed publisher} as its publisher, but it is signed by the key for {entry publisher}. |
+| The signature does not verify | `Denied` | The signature on {name} does not verify against the key for {signer id}: {ikigai-sign's reason}. |
+| Digest mismatch | `InvalidArgument` (`digest`) | {name} from {source} hashes to {actual}, not the {claimed} its statement signs. |
+| A script whose ceiling is not its requires | `InvalidArgument` (`ceiling`) | The statement for {name} declares a ceiling that differs from what the script requires. |
+| A trust-set write that lost a race | `Conflict` | The trust set changed while this change was being made. Read it again and retry. |
+| Adding a signer that is already present | `Conflict` | {signer id} is already in the trust set. To change it, write it again with its current version. |
+| An entry whose id does not match its key | `InvalidArgument` (`id`) | The id {stated} does not match its key, whose id is {computed}. |
+| Removing or reading a signer that is not present | `NotFound` | {signer id} is not in this host's trust set. |
+| Activating an application document that is still a draft | `Conflict` | {name} contains a program, so it is a draft until a person publishes it. Publish it to use it. |
+
+Why `Denied` for an unknown or untrusted signer, when core says `Denied` means "a different
+grant would succeed against the same state" (ikigai-core `src/error.rs:190-202`)? The trust set
+is the host's grant to signers: adding the signer is the different grant that would succeed.
+It is also the class ikigai-lisp already uses for the same refusal (ikigai-lisp
+`src/lib.rs:869-872`), and changing it there would be a breaking change. Decision 3 asks Brian
+to confirm this.
+
+## What a signature never does
+
+These rules come from the existing decisions and hold for all three kinds.
+
+- **A signature proves who wrote something. That is all it proves.** It does not prove the
+  thing is safe, current or what the host wants.
+- **A signature never publishes a program.** An application document, and any script that
+  arrives signed, lands in the draft state. It becomes runnable only when a person with write
+  authority on this host publishes it. For a script, that publish is ikigai-script's own Sink
+  with `state=published` (ikigai-script `src/endpoints.rs:728-744`). The person must be an
+  identity, not an anonymous or unstamped capability (ikigai-script `src/authority.rs:369`).
+- **A signature never grants anything.** The statement's ceiling is a declaration, not a
+  grant. Authority on this host is the least of:
+  1. what the work declares (the statement's `ceiling`);
+  2. what its publisher held. For work from outside, this is the signer entry's `ceiling` on
+     this host. For a script a person publishes here, it is also what that person held at
+     publish, snapshotted by `grant_at_publish` (ikigai-script `src/authority.rs:552`);
+  3. what the caller holds;
+  4. what the host allows: its engine ceiling for a bundle, and
+     `<config home>/script-authority/{name}` for a script (ikigai-script
+     `src/authority.rs:41-42`).
+
+  An entry with `ceiling = []` lets a signer's work load and run with no authority beyond
+  what the world gives with none: for a bundle, the `endpoint` world's empty WASI context
+  (`crates/ikigai-runtime-wasmtime/src/component/mod.rs:6-9`).
+- **A signature never lets something skip a draft state.** A data-only arrangement has no
+  draft state to skip. Under the 2026-12-22 decision it loads when a trusted signer signed it.
+  Whether an arrangement is data-only is decided by the host inspecting it, never by a field
+  the signer sets. If it contains a program, it is an application document and a draft,
+  whatever the statement says.
+
+## Capabilities
+
+Each action declares its capability with `Description::requires`, so the kernel enforces it
+before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.rs:149-155`,
+`:1754`).
+
+| Action | Declares and enforces |
+|---|---|
+| Source `urn:iki:trust:set`, `urn:iki:trust:set:kind:{kind}`, `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:read` |
+| Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
+| Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
+| Source `urn:iki:trust:signer:id:{id}:key` | Nothing. A public key is public, as with `urn:codekey:{file}` (ikigai-embedded `src/lib.rs:2155-2170`, `:2288-2295`), and `urn:sign:verify` must resolve it under whatever capability the check runs with. |
+| Source `urn:iki:trust:check:kind:{kind}` | Nothing (Decision 8). Like `urn:sign:verify`, it is a pure check. What it reveals, whether a signer is trusted, is what loading the thing would reveal anyway. |
+| Source and Sink `urn:iki:statement:digest:{hex}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:write`. |
+
+No action here needs `urn:cap:sign`. The host verifies and never signs.
+
+## Caching
+
+- **Statements** are named by their digest, so a Source answer is cacheable forever, like the
+  runtime's artifact atom (`crates/ikigai-runtime/src/loader.rs:4-5`).
+- **The trust set and its views** are cacheable under one golden thread,
+  `urn:iki:trust:set`. The host cuts it on every write, every hand edit it notices and every
+  rotation.
+- **A signer's key** is cacheable under the same thread. ikigai-sign's verdict is "exactly as
+  cacheable as its key" (ikigai-sign `src/lib.rs:87-98`), so verdicts invalidate when the
+  trust set changes and at no other time.
+- **The check's answer** is cacheable under the trust set's thread, keyed by kind, statement,
+  signature, source and digest. Removing a signer cuts the thread, and the next check refuses.
+- **Refusals** are cacheable under the same thread, except the no-trust-set refusal, which
+  depends on a file appearing. The host watches the config home for the file, or does not
+  cache that refusal.
+
+## Failure modes
+
+| Failure | What happens |
+|---|---|
+| The trust set file is missing | The trust set is empty. Everything signed-only is refused with the no-trust-set sentence. |
+| The file does not parse, has an unknown `format`, has two entries with one id, an id that does not match its key, or an unreadable key | The whole file is refused, and the host behaves as if it had no trust set, with a refusal naming the file and the first problem. A partly read trust set could trust a signer for less, or more, than the operator wrote. |
+| `urn:sign:verify` is not mounted | The kernel answers `Unresolved` for the verify request. The check passes that on, and nothing is accepted. A host that configures a trust set must mount `ikigai_sign::space()`. |
+| A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
+| A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
+| A signed statement is replayed | Nothing changes. A signature carries no nonce or expiry (ikigai-lisp `src/lib.rs:816-819`), so presenting it again only proves authorship again. Acceptance depends on the host's trust set at the time, and authority on the meet above. |
+| A signer signs a newer version of the same name | Both statements verify. Which version the host loads is the consumer's decision, by name and digest, never the signature's. |
+
+## Tokens
+
+A signature here is **proof of authorship bound to a key holder, not a bearer credential.**
+
+It authorizes nothing. It shows that whoever holds the private key for a trusted public key
+signed exactly these statement bytes, and the host checks that against a key in its own trust
+set. Anyone may present a signed package, and presenting it grants the presenter nothing:
+what the work may do comes from the meet under
+[What a signature never does](#what-a-signature-never-does), and the presenter's own
+capability is one term of that meet. Since the signature is not a credential, it needs no
+lifetime, single use or hashing at rest. What limits it is the host's trust set: removing the
+signer ends its effect.
+
+## Tests that would prove it
+
+The test this spike adds:
+
+- `loader::tests::a_digest_is_lowercase_tagged_hex_and_compared_as_written`
+  (`crates/ikigai-runtime/src/loader.rs:198`). It checks that a bundle digest is `blake3:` and
+  64 lowercase hex digits, and that the uppercase spelling of the same digest is refused as a
+  `DigestMismatch`. The design relies on that because the statement's `digest` line is compared
+  as written.
+
+Tests the implementation would need, with names in this repository's style:
+
+1. `no_trust_set_refuses_every_signed_only_kind`: for each kind, with no file, the check is
+   `Denied` and the sentence names the path.
+2. `an_unreadable_trust_set_is_no_trust_set`: a file with one good and one broken entry
+   refuses work signed by the good entry.
+3. `a_statement_for_one_kind_is_refused_as_another`: a valid script statement, checked as a
+   bundle, is `InvalidArgument`, and the same statement with its domain line edited fails
+   verification.
+4. `an_unknown_signer_is_refused_before_any_verify`: the verify endpoint is replaced with a
+   counter, and the count stays at zero.
+5. `a_signer_is_trusted_only_for_its_kinds_and_sources`: a table of kind and source pairs.
+6. `the_publisher_must_be_the_signers`.
+7. `an_invalid_verdict_is_refused_though_verify_answered_ok`: a tampered signature gets
+   `Ok("invalid: …")` from `urn:sign:verify`, and the check refuses it. This pins the trap
+   described under [What already exists](#what-already-exists).
+8. `the_content_digest_must_match_the_statement`, including the uppercase spelling.
+9. `a_signed_application_document_lands_as_a_draft`, and
+   `a_signed_script_lands_as_a_draft_and_runs_only_after_a_person_publishes_it`.
+10. `authority_is_the_meet_of_declared_signer_caller_and_host`: a table in which each of the
+    four terms in turn is the narrowest.
+11. `removing_a_signer_unloads_what_it_alone_vouched_for`, and
+    `removing_a_signer_leaves_what_a_person_published`.
+12. `rotation_accepts_both_keys_until_the_old_is_removed`.
+13. `a_concurrent_trust_set_write_is_conflict`.
+14. `the_check_is_cached_until_the_trust_set_changes`: two checks issue one verify; a write
+    between them makes the second check issue another.
+15. `refusal_sentences_name_the_refused_input_and_carry_no_markdown`: every sentence in the
+    refusal table, rendered, contains the name or id it refuses and no backtick.
+
+## Migration
+
+Nothing this repository has published changes. Bundles and signing are not built
+(`README.md:45-47`), and no published type or format in this repository is altered.
+
+Two things published elsewhere are affected:
+
+- **ikigai-embedded's code-signing trust set** (`--code-signer`, `--code-signers-dir` and
+  `<config home>/code-signers`; ikigai-embedded `src/lib.rs:2149-2200`, `:2247-2290`) and
+  **ikigai-lisp's `run_signed`** (ikigai-lisp `src/lib.rs:835`). They keep working unchanged.
+  Signed Lisp programs are a fourth kind this item does not cover, and their signature is over
+  the raw program with no domain line, so they cannot simply join the trust set. Decision 7
+  proposes keeping them separate for now and refusing to enroll a key in both, then a later
+  item that adds a `program` kind with its own domain line and moves `--code-signer` onto
+  the trust set behind a compatibility period.
+- **ikigai-script's on-disk head** (ikigai-script `src/model.rs:262-271`) would gain an
+  optional `vouched_by` field (the signer id and statement digest). With a serde default the
+  change is additive: existing heads read unchanged, and `Version::digest` is unchanged, so no
+  stored version is renamed.
+
+## Follow-on items, per consumer
+
+These are items to file once the decisions are made. None of them is code in this document.
+
+**The trust set itself** (where it lives is Decision 1):
+
+1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids from SPKI DER.
+2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:set` thread.
+3. Implement `urn:iki:trust:check:kind:{kind}` and the refusal table, with tests 1 to 8 and
+   13 to 15.
+4. A host command line: `trust add`, `trust rotate`, `trust remove` and `trust list`, writing
+   through the resources, never the file directly.
+
+**ikigai-runtime (bundles, R3c):**
+
+5. Define the bundle graph's statement: the `bundle` domain line, the `blake3:` digest, world,
+   ceiling and budgets.
+6. Make the loader check a bundle before `load_artifact`, and refuse to compile anything that
+   fails.
+7. Add the signer's ceiling and the bundle's ceiling as terms of the grant meet, and the
+   bundle's budgets to the `Limits` meet (test 10).
+8. Unload bundles whose signer leaves the trust set (test 11).
+
+**ikigai-script:**
+
+9. Import a signed script: check it as a `script`, require `ceiling` to equal `requires`, and
+   store it as `state=draft` with `vouched_by` recorded (test 9).
+10. Keep publish exactly as it is. The person who publishes is the publisher whose holdings
+    are snapshotted, and the signer's ceiling is intersected as one more term of `effective`.
+
+**UI arrangements (the host that loads them, and ikigai-ui):**
+
+11. Define the arrangement document: one file, assets and programs named inside it by digest.
+12. Load from `dir:`, `url:` (https only) and `git:` sources. Check as an `arrangement`, and
+    inspect the document for programs.
+13. A data-only document that passes the check becomes active. A document with a program lands
+    as a draft and is activated only by a person's publish. Unload data-only arrangements whose
+    signer leaves (test 11).
+
+**ikigai-sign:**
+
+14. Offer a typed verdict, either an extra representation or a public pure function, so
+    consumers stop comparing text prefixes (Decision 6).
+
+**ikigai-embedded and ikigai-lisp:**
+
+15. Refuse to start when a key is both a code signer and in the trust set (Decision 7), and
+    later, the `program` kind migration.
+
+## Decisions for Brian
+
+1. **Where the trust set's code lives.** Options: in ikigai-runtime; in a new small crate; or
+   in each host. **Recommendation:** a new crate, `ikigai-trust`, that is wasm-clean and
+   depends on ikigai-core only. It issues `urn:sign:verify` through the kernel, so it does not
+   link ikigai-sign. ikigai-script and a UI host should not have to link a WebAssembly runtime
+   to check a signature, and three copies would drift.
+2. **One unlayered file, or core's layering.** **Recommendation:** one file,
+   `<config home>/trust-set.toml`, and no `{app}.trust-set.toml`. Core's later-wins merge would
+   let an app file add trust. If per-app trust is needed later, add an app file that may only
+   remove kinds, sources or signers, and say so in its own design.
+3. **`Denied` for an unknown or untrusted signer.** Core describes `Denied` as "a different
+   grant would succeed"; a trust-set change is not a capability grant in the strict sense.
+   **Recommendation:** keep `Denied`. The trust set is the host's grant to signers,
+   ikigai-lisp already uses `Denied` for exactly this, and `Conflict` would tell a caller to
+   read again and retry, which cannot help.
+4. **The arrangement's digest.** Options: SHA-256 over one document's bytes; a canonical RDF
+   form of a graph; or a tree hash over a directory. **Recommendation:** one document,
+   SHA-256 over its exact bytes, with everything it references named inside it by digest. That
+   matches how ikigai-sign signs (bytes, not graphs), needs no canonicalization, and makes a
+   git or directory source just a place to find the document.
+5. **Unload at once, or at the next reload, when a signer is removed.** **Recommendation:** at
+   once, for what was accepted on the signature alone: data-only arrangements and bundles. A
+   removal is usually a response to a leaked key, and waiting for a restart leaves the
+   attacker's work running. Drafts and anything a person published are left alone.
+6. **Ask ikigai-sign for a typed verdict.** Today a forged signature is `Ok("invalid: …")`,
+   and each consumer compares a text prefix, in two spellings so far. **Recommendation:** yes.
+   File an item on ikigai-sign for a machine-readable verdict that keeps the text answer
+   unchanged. Until then, compare on `valid:` with the colon, and pin it with test 7.
+7. **The existing code-signing trust set.** **Recommendation:** leave `--code-signer` as it is
+   for now. Refuse to start a host that lists one key both there and in the trust set, because a
+   key whose raw-program signatures carry no domain should not also vouch for statements. Then
+   file a `program` kind with its own domain line, and move `--code-signer` onto the trust set
+   after a compatibility period.
+8. **Whether the check needs a capability.** **Recommendation:** no. It is a pure function of
+   public inputs and the host's trust set, like `urn:sign:verify`. Reading the trust set's
+   listing still needs `urn:cap:trust:read`, so the whole list is not enumerable without it.
+9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
+   defaults to empty, so trusting a publisher's authorship never also hands its work authority.
+   The operator widens it scope by scope, in the same file, where the trust decision is made.
