@@ -708,8 +708,9 @@ goes to the host's log, which an operator reads.
    .with_arg("in", ArgRef::Inline(statement_bytes))
    .with_arg("sig", ArgRef::Inline(sig_graph_bytes))
    .with_arg("key", ArgRef::Inline(format!("urn:iki:trust:signer:id:{id}:key").into_bytes()));
+   // Under the authority the host delegated to this binding, never the caller's.
    // Any Err, like any verdict that is not `valid:`, is the not-accepted sentence.
-   let accepted = match inv.issue(verify).await {
+   let accepted = match inv.issue_granted(verify).await {
        Ok(answer) => answer.bytes.starts_with(b"valid:"),
        Err(_cause) => false, // logged, never returned to the caller
    };
@@ -717,6 +718,19 @@ goes to the host's log, which an operator reads.
        // refuse: Denied, the not-accepted sentence
    }
    ```
+
+   The sub-request is issued with `Invocation::issue_granted` (ikigai-core
+   `src/endpoint.rs:2182`), not `issue`. `issue` would carry the caller's capability into the
+   key read, and the check needs nothing while the key needs `urn:cap:trust:read`, so every
+   check would be `Denied`. `issue_granted` runs the sub-request under the authority the host
+   delegated to this binding with `Kernel::with_grants` (ikigai-core `src/kernel.rs:2980`): the
+   host grants the prefix `urn:iki:trust:check:` exactly `urn:cap:trust:read`, so the
+   delegated read resolves the key and nothing more. Where no grant covers the binding, core
+   refuses with `Denied` rather than falling back to the caller (`src/endpoint.rs:2165-2169`);
+   under step 5's rule that too is the not-accepted sentence, and the log says the grant is
+   missing. The arguments are typed values the check built (`in`, `sig`, and a key IRI from the
+   trust entry), never strings interpolated from the caller, as core's warning on
+   `issue_granted` asks (`:2176-2178`).
 
    The host mounts `ikigai_sign::space()` (ikigai-sign `src/lib.rs:1661`) and its own trust
    space in the kernel the check runs in, as ikigai-embedded does for `urn:lisp:run`
@@ -853,7 +867,7 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 | Source `urn:iki:trust:signer`, `urn:iki:trust:signer:kind:{kind}`, `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:read` |
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
-| Source `urn:iki:trust:signer:id:{id}:key` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under the trust space's authority, not the caller's. How the trust space holds that capability for its own sub-request is settled in follow-on item 3. |
+| Source `urn:iki:trust:signer:id:{id}:key` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under a grant, not the caller's capability: the host's `Kernel::with_grants` gives the check's binding, `urn:iki:trust:check:`, the one scope `urn:cap:trust:read`, and the check issues with `issue_granted` (ikigai-core `src/endpoint.rs:2182`). |
 | Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
 | Source and Sink `urn:iki:trust:statement:digest:{digest}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:statement:write`, its own capability, so a consumer that stores statements never holds the one that adds signers. |
 
