@@ -306,8 +306,16 @@ a signature.
 A caller never sees this sentence. It sees only the not-accepted sentence (see
 [Refusals](#refusals-and-their-sentences)), and the host writes this one to its log, where the
 operator reads it. A trust set file that exists but cannot be read or parsed is treated the same way as no file,
-fail closed, and the refusal names the file and the reason (see
+fail closed **for new checks**, and the log names the file and the reason (see
 [Failure modes](#failure-modes)). The host never accepts part of a broken file.
+
+**Work already loaded keeps the last good set.** If the file stops parsing on a live host
+(one typo in a hand edit), the host keeps the last trust set it read successfully, for work
+already loaded only. That work is not rechecked and not unloaded. Every new check is refused,
+and the host logs one line on each refused check until the file parses again. A file that
+parses is the new set, and then the recheck under Decision 5 runs. Removing a signer is
+therefore never done by breaking the file: a removal takes effect only from a file that
+parses (Decision 18).
 
 ## Adding, rotating and removing a signer
 
@@ -946,6 +954,11 @@ These are items to file once the decisions are made. None of them is code in thi
    trusted signer places at a trusted source. **Recommendation:** (a). A signature proves
    authorship and never publishes a program. Under (b), a signer could make code run on every
    host that trusts it just by publishing.
+18. **A trust file that stops parsing.** Options: (a) treat it as no trust set and unload
+   everything signed-only at once; (b) keep the last good set for loaded work and refuse new
+   checks until the file parses. **Recommendation:** (b). Under (a), one typo unloads every
+   bundle and data-only arrangement on a live host. A broken file is not a decision to
+   distrust anyone. A removal is a decision, and it arrives as a file that parses.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
