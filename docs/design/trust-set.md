@@ -777,11 +777,19 @@ unknown `app:` term does. The namespaces in play today are:
 - core's vocabulary, `app:` = `https://ikigai-rs.dev/ns/app#` (ikigai-core
   `docs/design/application-document.md`, decision 11), and core's kernel vocabulary `ik:` =
   `https://ikigai-rs.dev/ns#` (the same note, section 10);
-- ikigai-ui's vocabulary. ikigai-ui's public design names its resources under
-  `urn:iki:ui:` (ui-config note, section 1) but publishes no vocabulary namespace IRI for a
-  ui-config's predicates and classes yet. Follow-on item 11 asks it to publish one, with the
-  list. Until it does, the list has no ikigai-ui terms, so every ui-config is a program and
-  takes the draft path: the rule fails toward the draft, never toward loading;
+- ikigai-ui's vocabulary. ikigai-ui main (commit `823e965`) publishes the UI model's terms:
+  `assets/context.jsonld`, whose `@vocab` is `urn:iki:ui:property:name:` (so a property is
+  `urn:iki:ui:property:name:{name}`), with node kinds as classes
+  `urn:iki:ui:kind:name:{kind}` (`heading`, `text`, `field`, `button`, `link`, `image` and the
+  rest) and structures `urn:iki:ui:structure:name:{name}` (`reference`, `region`); and
+  `assets/kind.ttl`, a SHACL shape that closes the node kinds to that list. What is **missing**
+  is the ui-config-level terms: the ui-config root class, and the classes and predicates for
+  screens, slots, flows, flow steps and gates, setting defaults and theme tokens (the
+  ui-config note, sections 1 to 3, describes them but names no IRIs). Follow-on item 11 asks
+  ikigai-ui to publish those, and a value grammar for each predicate, model terms included.
+  Until it does, the format 1 list holds no ikigai-ui term and no ui-config root class, so
+  every branch-B file is refused (step 3) and every branch-A file that uses an ikigai-ui term
+  goes to core's path: the rule fails toward refusal or core's path, never toward loading;
 - `rdf:` = `http://www.w3.org/1999/02/22-rdf-syntax-ns#`, of which only `rdf:type`,
   `rdf:first`, `rdf:rest` and `rdf:nil` are on the list.
 
@@ -796,10 +804,27 @@ need no list of their own: they are simply not on the allow-list.
 **5. What the test does with values.** The allow-list governs terms. These cases are about
 what a value holds:
 
-- **An element, flow gate or lens that names a script or a `urn:lisp:` resource by IRI.** A
-  program. Any object IRI under `urn:script:` or `urn:lisp:`, or under any type the host marks
-  as running code, makes the file a program, whatever predicate holds it. Naming code that
-  runs when the screen is shown is holding a program, even if the code is stored elsewhere.
+- **An element, flow gate or lens that names code.** A program. Any value that names a
+  resource under one of the **code prefixes** makes the file a program, whatever predicate
+  holds it, and whether the value is written as an IRI or as a literal. The literal case
+  matters: in ikigai-ui's context, `resource`, `action`, `href`, `src` and `verb` are plain
+  strings (`assets/context.jsonld`), so a JSON-LD file with `"resource": "urn:script:x:result"`
+  gives a literal, not an IRI, and a rule that looked only at object IRIs would miss it. So the
+  rule applies to every object IRI and every literal whose text, compared ASCII
+  case-insensitively, begins with a code prefix. Naming code that runs when the screen is shown
+  is holding a program, even if the code is stored elsewhere.
+- **The code prefixes are a fixed list,** part of this format and never host configuration, so
+  the case is decided by the content bytes alone and is the same on every host: `urn:script:`
+  (ikigai-script's programs), `urn:lisp:` (ikigai-lisp's evaluator and programs) and
+  `urn:iki:ui:lisp:` (ikigai-ui's Lisp screen compiler, `urn:iki:ui:lisp:compile`, ikigai-ui
+  `src/lib.rs:32`). A new prefix needs a new revision of this list, which can only make more
+  files programs.
+- **A Lisp screen.** Its marker term is gone from the list, so it is recognized by what it must
+  contain: either a reference under a code prefix (`urn:lisp:` or `urn:iki:ui:lisp:`), which is
+  a program by the rule above, or the program's text in a literal. Program text can sit only
+  under a predicate, and no predicate on the data-only list has a value grammar that admits it
+  (step 5's grammars, next), so the text is either under a term off the list, which makes the
+  file a program, or under a listed term whose grammar it fails, which refuses it.
 - **A lens's SPARQL text.** A program. A lens is `app:Lens`, which is not on the list, and a
   query text in any literal on a lens or anywhere else is not data: it reads across resources
   and can name a `SERVICE`. A data-only ui-config names a lens the host already has, by IRI,
@@ -810,6 +835,17 @@ what a value holds:
   Each predicate on the data-only list carries a value grammar (a theme token is a color, a
   length, a number or a name; a setting default is the setting's own type), and a literal that
   does not match its predicate's grammar is refused this way.
+- **An asset a data-only file names.** An asset is named by its own digest (see
+  [The content digest, per kind](#the-content-digest-per-kind)) and must have a media type on
+  a fixed list that follow-on item 11 publishes. Until then the list is empty, and a file that
+  names an asset is refused, `InvalidArgument` on `content`. The list must leave out any type
+  that can carry script or fetch: an SVG image can hold `<script>` and event attributes, so
+  `image/svg+xml` is not on it, nor is HTML.
+- **A JSON-LD key that expansion drops.** A key that the context does not map to an IRI (for
+  example `"onload": "…"` with no `@vocab` match) is dropped by JSON-LD expansion and never
+  reaches the graph. The test decides on the expanded graph, and the host loads that same
+  graph, never the raw JSON, so a dropped key never reaches the loaded model either. A host
+  that read the raw JSON beside the graph would have to run the test on what it reads.
 - **An include other than an inline JSON-LD context.** Refused, `InvalidArgument` on
   `content`. The test reads one file and fetches nothing, so a file whose meaning depends on
   another (`owl:imports`, a remote `@context`, an outline or s-expression include) cannot be
@@ -1254,7 +1290,10 @@ Tests the implementation would need, with names in this repository's style:
     whose predicate is in a third namespace (`https://example.org/ns#run`) is a program; a
     JSON-LD file with a remote `@context` is refused, `InvalidArgument` on `content`, and
     nothing is fetched; an empty file, and one of only comments, is refused; a file with two
-    roots is refused; an object IRI under `urn:script:` or `urn:lisp:` is a program; a lens with
+    roots is refused; an object IRI under `urn:script:`, `urn:lisp:` or `urn:iki:ui:lisp:` is a
+    program, and so is a JSON-LD literal `"resource": "urn:script:x:result"`; an asset of type
+    `image/svg+xml` is refused; a JSON-LD key that expansion drops (`"onload"`) is absent from
+    the graph the host loads; a lens with
     SPARQL text is a program; a theme value holding stylesheet text is refused; `owl:imports`
     is refused; a media type and an extension that disagree are refused; and a statement whose
     `form` line differs from the `form` argument is refused after verification,
@@ -1334,11 +1373,18 @@ These are items to file once the decisions are made. None of them is code in thi
 
 **UI arrangements (the host that loads them, and ikigai-ui):**
 
-11. In ikigai-ui: publish a vocabulary namespace IRI for a ui-config's predicates and classes,
-    the ui-config class a root is typed with, the case test's closed list of data-only terms
-    with a value grammar for each predicate, and the bounded parse for each of the four forms
-    (outline, s-expression datum, Turtle, JSON-LD), so a verifier decides the case before it
-    trusts anything in the file.
+11. In ikigai-ui: beside the model terms it already publishes (`assets/context.jsonld`,
+    `assets/kind.ttl`), publish the ui-config-level terms: the ui-config root class, and the
+    classes and predicates for screens, slots, flows, flow steps and gates, setting defaults
+    and theme tokens; the case test's closed list of data-only terms, with a value grammar for
+    each predicate; the bounded parse for each of the four forms (outline, s-expression datum,
+    Turtle, JSON-LD), so a verifier decides the case before it trusts anything in the file.
+    Also: say that the code-prefix rule applies to an IRI or a literal value of any predicate
+    that names a resource (`resource`, `action`, `href`, `src` and `verb` are plain strings in
+    its context today), or type those predicates `@id`; list which asset media types a
+    data-only file may name, leaving out any that can carry script (SVG, HTML); and state that
+    a host loads the expanded JSON-LD graph, so a key that expansion drops never reaches the
+    loaded model.
 12. Load from `dir:`, `url:` (https only) and `git:` sources. Run the case test on the bytes.
     Send a file that holds a program down core's path, checking its signature through
     `urn:iki:trust:check:kind:application`. Check a data-only file as an `arrangement`
