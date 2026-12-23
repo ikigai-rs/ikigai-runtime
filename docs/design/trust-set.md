@@ -185,7 +185,7 @@ content-addressed. The check holds no state of its own.
 
 The answer of `urn:iki:trust:check:kind:{kind}` is a small record, not just a yes:
 
-- the kind, the content digest and the statement digest;
+- the kind, the name, the content digest and the statement digest;
 - the signer id and the publisher;
 - the declared ceiling and, for a bundle, the description digest and the description's
   fields (world, WIT version, budgets, import bindings, verbs and purity), read only after the
@@ -459,9 +459,19 @@ set to their private key resource. That needs `urn:cap:sign` (ikigai-sign `src/l
 
 ## Verification, with ikigai-sign's calls
 
-`urn:iki:trust:check:kind:{kind}` takes four arguments: `statement` (the bytes), `sig` (the
-graph), `source` (where the consumer fetched them) and `digest` (the content digest the
-consumer computed from the bytes it fetched). It runs these steps in order and stops at the
+`urn:iki:trust:check:kind:{kind}` takes five arguments: `name` (the name the consumer is
+loading the work under), `statement` (the bytes), `sig` (the graph), `source` (where the
+consumer fetched them) and `digest` (the content digest the consumer computed from the bytes it
+fetched).
+
+**The name is bound.** The statement signs `name`, and the check compares the statement's
+`name` line with the `name` argument after the signature verifies. A mismatch is refused, so a
+source cannot serve a trusted signer's valid package for `debug-panel` under the name `login`.
+A name is one segment: 1 to 64 bytes of lowercase ASCII letters, digits and hyphens, starting
+and ending with a letter or digit, with no colon, slash, dot or whitespace. The grammar is
+`[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?`, the same one-segment rule core gives an application's
+name (ikigai-core `docs/design/application-document.md`, section 4). A `name` argument or line
+that does not match it is `InvalidArgument` on `name`. It runs these steps in order and stops at the
 first refusal.
 
 1. **Is there a trust set?** If not, refuse with the no-trust-set sentence.
@@ -498,11 +508,13 @@ first refusal.
    as in ikigai-layers. An `Err` from `urn:sign:verify` (a graph with two signature nodes, an
    unreadable key) is passed on as `InvalidArgument` on `sig`. Decision 6 is about replacing
    the prefix comparison with a typed verdict.
-8. **Does the content match?** If the `digest` argument does not equal the statement's
+8. **Is it the name asked for?** If the statement's `name` line differs from the `name`
+   argument, refuse with the name-mismatch sentence.
+9. **Does the content match?** If the `digest` argument does not equal the statement's
    `digest` line, refuse with the digest-mismatch sentence. For a bundle, the check also
    takes `description` (the description bytes), hashes it, and compares the result with the
    `description` line before it parses anything in it.
-9. **Answer** the record described under [Resource map](#resource-map).
+10. **Answer** the record described under [Resource map](#resource-map).
 
 Steps 1 to 6 run before any cryptography and before the key is resolved, so a stranger's
 statement costs the host no verification.
@@ -526,6 +538,7 @@ bundle, a script, an arrangement.
 | Signer not trusted for this source | `Denied` | {signer id} ({publisher}) is not trusted for work fetched from {source}, so {name} is refused. |
 | Publisher does not match the signer | `Denied` | {name} names {claimed publisher} as its publisher, but it is signed by the key for {entry publisher}. |
 | The signature does not verify | `Denied` | The signature on {name} does not verify against the key for {signer id}: {ikigai-sign's reason}. |
+| Name mismatch | `InvalidArgument` (`name`) | The package for {requested name} is signed for another name, so it cannot be loaded as {requested name}. |
 | Digest mismatch | `InvalidArgument` (`digest`) | {name} from {source} hashes to {actual}, not the {claimed} its statement signs. |
 | A script whose ceiling is not its requires | `InvalidArgument` (`ceiling`) | The statement for {name} declares a ceiling that differs from what the script requires. |
 | A trust-set write that lost a race | `Conflict` | The trust set changed while this change was being made. Read it again and retry. |
@@ -656,7 +669,8 @@ Tests the implementation would need, with names in this repository's style:
 7. `an_invalid_verdict_is_refused_though_verify_answered_ok`: a tampered signature gets
    `Ok("invalid: …")` from `urn:sign:verify`, and the check refuses it. This pins the trap
    described under [What already exists](#what-already-exists).
-8. `the_content_digest_must_match_the_statement`, including the uppercase spelling.
+8. `the_content_digest_must_match_the_statement`, including the uppercase spelling, and
+   `a_package_signed_for_one_name_is_refused_under_another`.
 9. `a_signed_application_document_lands_as_a_draft`,
    `an_unsigned_or_untrusted_application_document_lands_as_a_flagged_draft`,
    `a_turtle_arrangement_is_never_checked_as_a_statement`,
