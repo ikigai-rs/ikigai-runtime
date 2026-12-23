@@ -187,7 +187,9 @@ The answer of `urn:iki:trust:check:kind:{kind}` is a small record, not just a ye
 
 - the kind, the content digest and the statement digest;
 - the signer id and the publisher;
-- the declared ceiling and, for a bundle, the world and the budgets;
+- the declared ceiling and, for a bundle, the description digest and the description's
+  fields (world, WIT version, budgets, import bindings, verbs and purity), read only after the
+  digest matched;
 - the signer's ceiling on this host.
 
 A consumer takes the authority it runs under from this record (see
@@ -297,10 +299,7 @@ name {the name it is offered under}
 publisher {publisher IRI}
 signer {signer id}
 ceiling {urn:cap: scope}             ← zero or more, sorted
-world {endpoint|app}                 ← bundle only
-fuel {units}                         ← bundle only, optional
-memory {bytes}                       ← bundle only, optional
-time {milliseconds}                  ← bundle only, optional
+description {blake3 digest}          ← bundle only
 ```
 
 An example for a bundle:
@@ -313,10 +312,27 @@ publisher urn:iki:publisher:name:acme
 signer sha256:3b1f…
 ceiling urn:cap:fs:read:/data
 ceiling urn:cap:net:connect:api.example.org:443
-world app
-fuel 50000000
-memory 67108864
+description blake3:1c0a…
 ```
+
+**Everything a verifier relies on about a bundle is signed.** A bundle is more than its
+artifact: it has a world and a WIT version, a grant ceiling and budgets, import bindings
+(which kernel request each import is bound to), declared verbs and a purity declaration for
+each export, and a publisher. Each of these changes what the host does. A rebound import can
+send a call to a different kernel request inside the ceiling, and an impure export marked pure
+gets stale answers cached. So the statement signs a digest of the **whole bundle
+description**, in the `description` line. The description is one file served beside the
+artifact. Its digest is `blake3:` and 64 lowercase hex digits over its exact bytes, like the
+artifact digest. The verifier hashes the description bytes it fetched and compares that with
+the `description` line **before it reads any field of the description**. A mismatch is the
+digest-mismatch refusal on `description`. A field that appears both in the description and in
+the statement (`name`, `publisher`, `ceiling`) must be equal in both, or the check refuses with
+`InvalidArgument` on `description`. The format of the description file belongs to the bundle
+design (R3c). This design requires only that every field the host acts on is in that file,
+and that the host never takes one of those fields from anywhere else: not from the
+component's own custom sections, and not from a file beside it. Decision 10 covers signing a
+text statement that names the description by digest, rather than a signed graph of the
+description itself.
 
 **The domain line.** The first line is the domain string for the kind, so it is part of the
 signed bytes. The three domain strings are:
@@ -367,8 +383,9 @@ on ikigai-script's `Version::digest` pins it for scripts (ikigai-script `src/mod
 
 **The declared ceiling, per kind.**
 
-- **Bundle.** The `ceiling` lines are the bundle's declared grant ceiling. `world`, `fuel`,
-  `memory` and `time` are the bundle's budgets, which join the runtime's existing meet
+- **Bundle.** The `ceiling` lines are the bundle's declared grant ceiling, equal to the
+  description's. The world, WIT version, budgets, import bindings, verbs and purity come from
+  the description, once its digest has matched. The budgets join the runtime's existing meet
   (`crates/ikigai-runtime/src/limits.rs:4-9`).
 - **Script.** The `ceiling` lines must equal the version's `requires`, which the digest
   already covers. A mismatch is `InvalidArgument` on `ceiling`.
@@ -431,6 +448,8 @@ A source serves three files side by side, under one stem:
 - `{stem}`: the content. For a bundle this is the `.wasm` file; for a script, the version as
   ikigai-script stores it; for a data-only arrangement, the file. An application document is
   not served this way, because it carries its own signature.
+- `{stem}.description`: for a bundle only, the bundle description that the `description`
+  line names.
 - `{stem}.statement`: the statement's exact bytes.
 - `{stem}.statement.sig.ttl`: ikigai-sign's signature graph over the statement.
 
@@ -480,7 +499,9 @@ first refusal.
    unreadable key) is passed on as `InvalidArgument` on `sig`. Decision 6 is about replacing
    the prefix comparison with a typed verdict.
 8. **Does the content match?** If the `digest` argument does not equal the statement's
-   `digest` line, refuse with the digest-mismatch sentence.
+   `digest` line, refuse with the digest-mismatch sentence. For a bundle, the check also
+   takes `description` (the description bytes), hashes it, and compares the result with the
+   `description` line before it parses anything in it.
 9. **Answer** the record described under [Resource map](#resource-map).
 
 Steps 1 to 6 run before any cryptography and before the key is resolved, so a stranger's
@@ -687,8 +708,9 @@ These are items to file once the decisions are made. None of them is code in thi
 
 **ikigai-runtime (bundles, R3c):**
 
-5. Define the bundle graph's statement: the `bundle` domain line, the `blake3:` digest, world,
-   ceiling and budgets.
+5. Define the bundle's statement and its description file: the `bundle` domain line, the
+   `blake3:` artifact digest, and the `description` digest over a file that holds the world,
+   WIT version, ceiling, budgets, import bindings, verbs, purity and publisher.
 6. Make the loader check a bundle before `load_artifact`, and refuse to compile anything that
    fails.
 7. Add the signer's ceiling and the bundle's ceiling as terms of the grant meet, and the
@@ -770,6 +792,15 @@ These are items to file once the decisions are made. None of them is code in thi
 8. **Whether the check needs a capability.** **Recommendation:** no. It is a pure function of
    public inputs and the host's trust set, like `urn:sign:verify`. Reading the trust set's
    listing still needs `urn:cap:trust:read`, so the whole list is not enumerable without it.
+10. **A text statement rather than a signed graph of the bundle description.** Options:
+   (a) a short text statement that names the description file by its digest over exact bytes,
+   as here; (b) sign a canonical graph of the bundle description itself, the way core signs an
+   application document's canonical N-Triples. **Recommendation:** (a) for format 1. One
+   statement parser serves bundles, scripts and data-only arrangements. ikigai-sign signs
+   bytes, so (a) needs no canonical form, and the verifier hashes the description before it
+   parses it, so a malformed description is never read before it has been vouched for. Choose
+   (b) if bundle descriptions become RDF graphs that other tools query. Then a bundle follows
+   core's application-document pattern, and its statement is retired.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
