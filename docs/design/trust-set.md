@@ -243,8 +243,8 @@ segment boundary.
 
 All names are singular and type-first. The bare type is the whole set, and every partition is
 by a named key. Each name in the table below was checked against that rule: the types are
-`signer`, `key`, `statement`, `check` (under `urn:iki:trust`) and `bundle` (under
-`urn:runtime`); the keys are `id`, `signer`, `kind`, `digest` and `name`; and every key value
+`signer`, `key`, `decoy`, `statement`, `check` (under `urn:iki:trust`) and `bundle` (under
+`urn:runtime`); the keys are `id`, `signer`, `algorithm`, `kind`, `digest` and `name`; and every key value
 is one segment with no colon. So the signer id and the statement
 digest are both spelled `sha256-` and 64 lowercase hex digits, with a hyphen, not a colon.
 The signer's key is its own type, `urn:iki:trust:key:signer:{id}`, not a suffix on the signer
@@ -636,8 +636,8 @@ says: one trust set shared with bundles and scripts; a data-only ui-config loads
 signature; one that holds a program is an application document that lands as a draft; an
 unsigned data-only one is admitted only from a local directory, by an explicit setting.
 
-**The case is decided by program or no program, never by written form** (Decision 4, the
-decided by the owner on 2026-12-22). In any of the four forms:
+**The case is decided by program or no program, never by written form** (Decision 4, decided
+by the owner on 2026-12-22). In any of the four forms:
 
 1. **A data-only arrangement** (it holds no program) loads on a trusted signature, through
    the statement shape with the domain line `ikigai-signed/1 arrangement`. Its content digest
@@ -650,7 +650,7 @@ decided by the owner on 2026-12-22). In any of the four forms:
    bytes are `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, with the signature
    carried inside the document (ikigai-core `docs/design/application-document.md`, decisions
    3 and 4, section 4). Core's identity is over the graph, so it is the same whichever form
-   denotes that graph; an s-expression document reaches the graph through core's front end
+   denotes that graph; an s-expression document reaches the graph through ikigai-sexpr's front end
    (section 7). It has no statement, and a statement served beside it is ignored. It always
    lands as a draft, and only a person publishes it (section 5). The trust set does not
    change what is signed. It decides only **whose** signature counts, through
@@ -718,7 +718,7 @@ the form comes from the extension alone, and the operator chose that directory.
 | Form | What is parsed | What runs |
 |---|---|---|
 | Outline | ikigai-ui's outline reader, to the same graph as the config's `as=turtle` transreption (ui-config note, section 1) | Nothing: a reader of data |
-| S-expression datum | Core's s-expression subset (section 7): lists, lowercase symbols, strings, integers, comments, depth at most `MAX_SEXPR_DEPTH` (64, section 9), then core's front end to the graph | Nothing: the subset has no reader macros, quote or evaluation |
+| S-expression datum | Core's s-expression subset (section 7): lists, lowercase symbols, strings, integers, comments, depth at most `MAX_SEXPR_DEPTH` (64, section 9), then ikigai-sexpr's front end, which maps `(application …)` to the graph (core's note: "the mapping to the Turtle terms is ikigai-sexpr's") | Nothing: the subset has no reader macros, quote or evaluation |
 | Turtle | A Turtle parser, to triples | Nothing |
 | JSON-LD | JSON, then JSON-LD expansion with **inline contexts only**. A remote `@context` is refused, so nothing is fetched and no one but the file decides what its terms mean | Nothing |
 
@@ -922,7 +922,9 @@ A name follows its **kind's own grammar**, so the check never refuses a name its
   and `eval` cannot.
 - `bundle` and `arrangement`: no grammar is defined for them yet, so format 1 uses the
   script rule, `[a-z0-9][a-z0-9_-]{0,63}`, until the bundle design (R3c) or the ui-config
-  note defines one. A later grammar may only narrow this one for its kind.
+  note defines one. They inherit the whole rule, reserved names included, so `eval`, `catalog`,
+  `public`, `outcome` and `principal` are not bundle or arrangement names either. A later
+  grammar may only narrow this one for its kind.
 - `application`: core's name, whatever core accepts. Core's section 4 says only that it is one
   segment with no `:` (ikigai-core `docs/design/application-document.md`, section 4); the
   check takes the name core's loader already accepted and adds no rule of its own.
@@ -1063,6 +1065,11 @@ pre-check (`:1106`, `:1423`, `:1449`, `:1470`, `:1488`). So:
   the pre-check).
 - For `sig:algorithm` ES256, ML-DSA-65 or the hybrid, the Ed25519 decoy fails at key parse,
   while a known key of that algorithm does the math.
+- The converse: for `sig:algorithm` `Ed25519` and a known id whose key is of another algorithm
+  (ES256, ML-DSA-65 or the hybrid), the known id errors at key parse and does no math, while
+  the Ed25519 decoy for an unknown id does the math. Here the unknown id is the slower one. The
+  application check does not have this case, because its entries must hold Ed25519 keys (see
+  [Resource map](#resource-map)); the statement check does.
 
 What is left is therefore **a difference of one signature verification** between a known and
 an unknown id. A caller can repeat the check without limit and average the noise away,
@@ -1253,8 +1260,10 @@ Tests the implementation would need, with names in this repository's style:
 4. `an_unknown_signer_costs_the_same_verification_work_as_a_known_one`: ikigai-sign's
    signature math is instrumented to count completed verifications (a `verify_strict`, an
    ES256 verify, an ML-DSA verify, each half of the hybrid), not `urn:sign:verify` requests.
-   For each `sig:algorithm`, each kind of junk `sig:value`, and a `sig:signer` set to the
-   presented key and absent, an unknown id and a known id give the same class, the same
+   For each `sig:algorithm`, each algorithm of the known id's key against each graph
+   algorithm (a match and every mismatch, the converse case included), each kind of junk
+   `sig:value`, and a `sig:signer` set to the presented key and absent, an unknown id and a
+   known id give the same class, the same
    sentence and the **same count of completed verifications**. Under option (c) of Decision 8
    it passes as written. Under option (a) it is written to assert the stated difference of
    exactly one, so it fails the day the difference grows or disappears unnoticed.
@@ -1346,7 +1355,8 @@ These are items to file once the decisions are made. None of them is code in thi
 1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids over the canonical re-encoding under [Names](#names).
 2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:signer` thread.
 3. Implement `urn:iki:trust:check:kind:{kind}`, including `kind:application`, and the refusal
-   table, with tests 1 to 8, 13 to 17, 19 and 20. Test 4 is written for the option Decision 8
+   table, with tests 1 to 8, 12 to 17, 19 and 20 (test 12 for rotation, which the trust set
+   alone carries out). Test 4 is written for the option Decision 8
    takes. Test 16 also needs follow-on item 11's list, and test 18 is core's loader's.
 4. A host command line: `trust id`, `trust add`, `trust rotate`, `trust remove` and
    `trust list`, writing through the resources, never the file directly. `trust id <key file>`
@@ -1393,7 +1403,7 @@ These are items to file once the decisions are made. None of them is code in thi
 13. A data-only file that passes the check becomes active. An application document lands as a
     draft, flagged if unsigned or untrusted, and is activated only by a person's publish.
     Unload data-only arrangements whose signer leaves (test 11).
-14. On ikigai-core: map core's signature node's "signer key id" to this design's signer id,
+14. On ikigai-core, with test 18: map core's signature node's "signer key id" to this design's signer id,
     so that core's `UnknownSigner` means "not trusted for `application` and this source". The
     loader passes the node's three fields to `urn:iki:trust:check:kind:application` as they
     are, and the check builds ikigai-sign's graph; core's node does not change. Core's note
@@ -1460,7 +1470,10 @@ These are items to file once the decisions are made. None of them is code in thi
 8. **Whether the check needs a capability, and the timing it leaves. Not decided.** Steps 4
    and 5 give a known and an unknown signer id the same class and sentence, but not the same
    work: a known id whose key the caller wrote into `sig:signer`, or whose algorithm is not
-   Ed25519, costs one signature verification more than an unknown id, and refusals are not
+   Ed25519 under a graph of that algorithm, costs one signature verification more than an
+   unknown id; conversely, a known id whose key is not Ed25519 under a graph that says
+   `Ed25519` errors at key parse and does no math, while the decoy does it, so the unknown id
+   costs one verification more. Refusals are not
    cached, so a caller can repeat the check without limit (see
    [What the timing still shows](#what-the-timing-still-shows)). A caller who holds a valid
    signed package from some key also learns whether that key is trusted, and for which check
@@ -1474,7 +1487,14 @@ These are items to file once the decisions are made. None of them is code in thi
    (c) ikigai-sign gains a verify mode that skips the `signer_mismatch` return and always
    decodes the value and completes the signature math, and the host holds one decoy key per
    algorithm (`urn:iki:trust:decoy:algorithm:{algorithm}`), so a known and an unknown id cost
-   the same verification for every `sig:algorithm`.
+   the same verification for every `sig:algorithm`. **Who picks the decoy under (c):** not the
+   host, which never parses the signature graph (see
+   [Why the signer id is inside the statement](#the-statement)). The check passes ikigai-sign
+   the decoy template `urn:iki:trust:decoy:algorithm:` instead of a `key`, and ikigai-sign,
+   which parses the graph anyway, resolves the decoy for the graph's own `sig:algorithm`. A
+   known id whose key's algorithm differs from the graph's would still error at key parse; under
+   (c) ikigai-sign's mode also completes the math against the decoy for the graph's algorithm
+   in that case, so the converse case costs the same too.
    **Recommendation:** (c), with (a) as the stated state until ikigai-sign ships that mode.
    (c) removes the difference where it arises, keeps the check usable by any loader without a
    grant, and needs only an additive mode in ikigai-sign (follow-on item 16). (b) does not
@@ -1594,8 +1614,8 @@ These are items to file once the decisions are made. None of them is code in thi
    item 11 puts the screen and setting-default terms on the list. Such a file's one identity is the `sha256:` statement digest,
    and core's loader must refuse it (it is not an application document anywhere); a file
    with any of those terms takes core's path, with core's `b3:` version only.
-   (c) **as the previous revision wrote it**: any such file without a program marker is
-   data-only, identity `sha256:`, and core's loader must refuse every file the case test calls
+   (c) **the four-marker rule**: any such file that holds none of `app:Program`,
+   `app:programs`, `app:language` and `app:answers` is data-only, identity `sha256:`, and core's loader must refuse every file the case test calls
    data-only, including one with a topology, requests or authority.
    **Recommendation:** (a). The root is the author saying "this is an application document",
    and core already defines that document's identity, vocabulary check and draft; taking it at
