@@ -27,10 +27,12 @@ with this document is one test that pins a fact the design relies on (see
 
 Line references to other crates are to the versions this repository's lock resolves or the
 newest version published to crates.io on 2026-12-22, checked again against crates.io on that
-date. Core's design notes are read from ikigai-core's main branch at commit `2c6cf19`. They are read from the crates.io sources:
-ikigai-sign 0.7.1, ikigai-script 0.7.0, ikigai-secret 0.6.0, ikigai-core 0.5.18,
-ikigai-embedded 0.8.1, ikigai-lisp 0.7.0, ikigai-layers 0.14.1 and ikigai-ui 0.7.0. Paths without
-a crate name are in this repository.
+date. Source line references are read from the crates.io sources of ikigai-sign 0.7.1,
+ikigai-script 0.7.0, ikigai-secret 0.6.0, ikigai-core 0.5.18, ikigai-embedded 0.8.1,
+ikigai-lisp 0.7.0, ikigai-layers 0.14.1 and ikigai-ui 0.7.0. Design notes are read from the
+main branch of their repositories: ikigai-core's `docs/design/application-document.md` at
+commit `2c6cf19`, and ikigai-ui's `docs/design/ui-config.md` at commit `823e965`. Paths
+without a crate name are in this repository.
 
 ## The problem
 
@@ -178,6 +180,13 @@ These are the facts the design builds on. Each one was read from the file named.
   take a given signer's word. How a source matches is defined exactly under
   [Source matching](#source-matching).
 
+- **Statement.** The signed shape: a short text document that names the content by digest,
+  the publisher, the signer and the declared ceiling, under a domain line for its kind. It
+  is described [below](#the-signed-shape).
+- **Signature.** ikigai-sign's signature graph over the statement's exact bytes.
+- **Signed package.** What a source serves: the content, its statement and the statement's
+  signature.
+
 ### Source matching
 
 Both sides are normalized first: each source in the trust set when the file is loaded, and
@@ -229,12 +238,6 @@ segment boundary.
   `git:https://github.com/acme/ui-configs` does not match `…/ui-configs-evil`. An entry with
   no ref accepts any ref of that repository. An entry with a ref accepts only that ref. The
   consumer passes the repository URL and the full ref it fetched.
-- **Statement.** The signed shape: a short text document that names the content by digest,
-  the publisher, the signer and the declared ceiling, under a domain line for its kind. It
-  is described [below](#the-signed-shape).
-- **Signature.** ikigai-sign's signature graph over the statement's exact bytes.
-- **Signed package.** What a source serves: the content, its statement and the statement's
-  signature.
 
 ## Resource map
 
@@ -695,10 +698,11 @@ set to their private key resource. That needs `urn:cap:sign` (ikigai-sign `src/l
 
 ## Verification, with ikigai-sign's calls
 
-`urn:iki:trust:check:kind:{kind}` takes five arguments: `name` (the name the consumer is
-loading the work under), `statement` (the bytes), `sig` (the graph), `source` (where the
-consumer fetched them) and `digest` (the content digest the consumer computed from the bytes it
-fetched).
+`urn:iki:trust:check:kind:{kind}` takes five arguments for a script or an arrangement and six
+for a bundle: `name` (the name the consumer is loading the work under), `statement` (the
+bytes), `sig` (the graph), `source` (where the consumer fetched the content, see
+[Source matching](#source-matching)), `digest` (the content digest the consumer computed from
+the bytes it fetched) and, for a bundle only, `description` (the bundle description's bytes).
 
 **The name is bound.** The statement signs `name`, and the check compares the statement's
 `name` line with the `name` argument after the signature verifies. A mismatch is refused, so a
@@ -841,6 +845,12 @@ bundle, a script, an arrangement.
 | After verification: publisher does not match the signer | `Denied` | {name} names a publisher that {signer id} does not speak for here, so it is refused. |
 | Name mismatch | `InvalidArgument` (`name`) | The package for {requested name} is signed for another name, so it cannot be loaded as {requested name}. |
 | Digest mismatch | `InvalidArgument` (`digest`) | {name} from {source} hashes to {actual}, not the {claimed} its statement signs. |
+| A name that fails its kind's grammar | `InvalidArgument` (`name`) | {name} is not a valid name for {kind}. |
+| Description digest mismatch (bundle) | `InvalidArgument` (`description`) | The description for {name} hashes to {actual}, not the {claimed} its statement signs. |
+| A description field that disagrees with the statement (name, publisher or ceiling) | `InvalidArgument` (`description`) | The description for {name} says a different {field} from its signed statement, so it is refused. |
+| A source that is not https, or that carries userinfo | `InvalidArgument` (`source`) | {name} was fetched from a source this host never accepts: only https without a user name or password. |
+| The files of one package came from different places | `InvalidArgument` (`source`) | The files for {name} came from different places, so they cannot be checked as one package. |
+| Content that fails the case test's parse, is empty or has no single root | `InvalidArgument` (`content`) | {name} is not a ui-config this host can read: {what is wrong}. |
 | A script whose ceiling is not its requires | `InvalidArgument` (`ceiling`) | The statement for {name} declares a ceiling that differs from what the script requires. |
 | A trust-set write that lost a race | `Conflict` | The trust set changed while this change was being made. Read it again and retry. |
 | Adding a signer that is already present | `Conflict` | {signer id} is already in the trust set. To change it, write it again with its current version. |
@@ -935,8 +945,9 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 - **A signer's key** is cacheable under the same thread. ikigai-sign's verdict is "exactly as
   cacheable as its key" (ikigai-sign `src/lib.rs:87-98`), so verdicts invalidate when the
   trust set changes and at no other time.
-- **The check's answer** is cacheable under the trust set's thread, keyed by kind, statement,
-  signature, source and digest. Removing a signer cuts the thread, and the next check refuses.
+- **The check's answer** is cacheable under the trust set's thread, keyed by every argument:
+  kind, name, statement, signature, source, digest and, for a bundle, description (for the
+  application check: signer, `in`, signature and source). Removing a signer cuts the thread, and the next check refuses.
 - **Refusals are not cached.** Core never caches a result built on `Denied`, because "a grant
   change has no thread" (ikigai-core `crates/ikigai-core/src/endpoint.rs:736-737`, `:743`).
   It caches another failure only when the endpoint answered it with a stated expiry, and
