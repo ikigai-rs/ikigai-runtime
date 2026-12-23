@@ -850,10 +850,10 @@ what a value holds:
   `content`. The test reads one file and fetches nothing, so a file whose meaning depends on
   another (`owl:imports`, a remote `@context`, an outline or s-expression include) cannot be
   tested and is not loaded. `owl:imports` is not on the list, but it is refused rather than
-  sent to the draft path, because even core's loader would have to fetch to read it.
+  sent to core's path, because even core's loader would have to fetch to read it.
 
-A graph whose root passes step 3 and whose every term and value passes steps 4 and 5 is
-data-only.
+A branch-B graph whose root passes step 3 and whose every term and value passes steps 4 and 5
+is data-only. A branch-A graph that passes them all is the Decision 24 case of step 3.
 
 **6. The edge cases.**
 
@@ -1104,7 +1104,7 @@ bundle, a script, an arrangement.
 | A description field that disagrees with the statement (name, publisher or ceiling) | `InvalidArgument` (`description`) | The description for {name} says a different {field} from its signed statement, so it is refused. |
 | A source that is not https, or that carries userinfo | `InvalidArgument` (`source`) | {name} was fetched from a source this host never accepts: only https without a user name or password. |
 | The files of one package came from different places | `InvalidArgument` (`source`) | The files for {name} came from different places, so they cannot be checked as one package. |
-| Content that fails the case test's parse, is empty or has no single root | `InvalidArgument` (`content`) | {name} is not a ui-config this host can read: {what is wrong}. |
+| Content that fails the case test's parse, is empty, has no single root, has a root step 3 refuses, holds a program under a root that is not `app:Application`, or has an `app:Application` root and no program while Decision 24 is open | `InvalidArgument` (`content`) | {name} is not a ui-config this host can read: {what is wrong}. |
 | A script whose ceiling is not its requires | `InvalidArgument` (`ceiling`) | The statement for {name} declares a ceiling that differs from what the script requires. |
 | A trust-set write that lost a race | `Conflict` | The trust set changed while this change was being made. Read it again and retry. |
 | Adding a signer that is already present | `Conflict` | {signer id} is already in the trust set. To change it, write it again with its current version. |
