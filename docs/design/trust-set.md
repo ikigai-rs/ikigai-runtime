@@ -272,6 +272,7 @@ them in its `ceiling` is refused when it is loaded.
 |---|---|---|---|
 | `urn:iki:trust:signer:id:{id}` | One signer entry: its key, publisher, kinds, sources, ceiling and optional `replaces`. | Atom, holds state | Source, Sink (add or update), Delete (remove) |
 | `urn:iki:trust:key:signer:{id}` | That signer's public key as SPKI PEM, served from the entry so it can be passed to `urn:sign:verify` as `key=`. | Composition: a view of the signer atom | Source |
+| `urn:iki:trust:decoy:algorithm:{algorithm}` | The decoy public key for one algorithm, never trusted, whose private half was discarded; read by the check for an absent id (step 4). Format 1 serves `ed25519` only. | Atom, holds state (`<config home>/trust-decoy.pem`) | Source |
 | `urn:runtime:bundle:name:{name}` | One bundle the operator declared to run here: its source, and optionally a pinned statement digest. Under the `urn:runtime:bundle:` type this repository already reserves and seals, so no loaded module can answer for it (`crates/ikigai-runtime/src/space.rs:46-50`). | Atom, holds state | Source, Sink (declare), Delete |
 | `urn:iki:trust:signer` | The whole trust set, as the bare type: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
 | `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
@@ -737,9 +738,10 @@ goes to the host's log, which an operator reads.
 3. **Is the domain line for this kind?** If the first line is another kind's domain string,
    refuse with the other-kind sentence.
 4. **Is the signer known?** Look up the `signer` id in the trust set. If there is no trust set,
-   or the id is absent, the check still runs step 5 against a fixed decoy key the host holds,
-   so the time it takes does not show whether the id is present. It then refuses with the
-   not-accepted sentence.
+   or the id is absent, the check still runs step 5, against the decoy key (below), so that the
+   answer's class and sentence do not show whether the id is present. It then refuses with the
+   not-accepted sentence. The decoy does **not** even out the time; see
+   [What the timing still shows](#what-the-timing-still-shows).
 5. **Does the signature verify?** Issue ikigai-sign's verify through the kernel. This is the
    call ikigai-lisp already makes (ikigai-lisp `src/lib.rs:877-885`) and ikigai-layers makes
    (ikigai-layers `src/onboard/apply.rs:253-264`):
@@ -797,12 +799,19 @@ goes to the host's log, which an operator reads.
    key that cannot be used is the host's own fault, and it is caught earlier, when the file
    is loaded (see [Failure modes](#failure-modes)).
 
-   **The decoy answers the same way for every `sig:algorithm`.** The decoy is a fixed
-   Ed25519 key the host generates once and never trusts. Against a graph that names Ed25519
-   it gives an `invalid:` verdict; against any other algorithm ikigai-sign answers an `Err`
-   or an unsupported-algorithm verdict. Under the rule above every one of those is the
-   not-accepted sentence, so for every `sig:algorithm` an unknown id answers exactly as a
-   known id whose signature does not verify.
+   **The decoy answers the same way for every `sig:algorithm`.** The decoy is an Ed25519
+   public key the host generates once, on its first start, discarding the private half at
+   once, so no signature can ever verify against it. Its public half is stored in its own file,
+   `<config home>/trust-decoy.pem`, beside the trust set and never inside it, so an edit of
+   the trust set cannot touch or list it. The host serves it as
+   `urn:iki:trust:decoy:algorithm:ed25519` (type `decoy`, partitioned by `algorithm`), and
+   reading it needs `urn:cap:trust:read`, the scope the host already grants the check's binding
+   for keys. Format 1 serves only the `ed25519` decoy; option (c) of Decision 8 would add one
+   per algorithm under the same template. Against a graph that names Ed25519 the decoy gives an
+   `invalid:` verdict; against any other algorithm ikigai-sign answers an `Err` at key parse.
+   Under the rule above every one of those is the not-accepted sentence, so for every
+   `sig:algorithm` an unknown id gets the same **class and sentence** as a known id whose
+   signature does not verify. It does not get the same amount of work; that is next.
 
    **The only refusal on `sig` comes before step 4.** Step 1 also checks the `sig` argument
    without reading it as a signature: it must be at most 16,384 bytes and valid UTF-8 (a
@@ -822,8 +831,30 @@ goes to the host's log, which an operator reads.
 9. **Answer** the record described under [Resource map](#resource-map).
 
 Steps 1 to 3 run before any cryptography, so a malformed or mislabeled statement costs the
-host no verification. A statement that names a signer id always costs one verification, real
-or decoy, which is what keeps the trust set's membership out of the timing.
+host no verification. A statement that names a signer id always costs one `urn:sign:verify`
+request, real or decoy. One request is not one amount of work, as the next section says.
+
+### What the timing still shows
+
+The decoy keeps membership out of the answer's class and sentence. It does not keep it out of
+the time. In ikigai-sign main (`src/lib.rs:1075-1092`, `verify_ed25519`, at commit `2fadb58`),
+verification parses the key, then returns an `invalid:` verdict at `signer_mismatch`
+(`:1064-1073`) when the graph's `sig:signer` differs from the provided key, and only after that
+decodes `sig:value` and runs `verify_strict`. ES256, ML-DSA-65 and the hybrid make the same
+pre-check (`:1106`, `:1423`, `:1449`, `:1470`, `:1488`). So:
+
+- A caller who writes a candidate key into `sig:signer` and presents that key's id gets, for a
+  known id, a full signature verification (the key matches `sig:signer`, so the math runs and
+  fails), and for an unknown id, none (the decoy differs from `sig:signer`, so it returns at
+  the pre-check).
+- For `sig:algorithm` ES256, ML-DSA-65 or the hybrid, the Ed25519 decoy fails at key parse,
+  while a known key of that algorithm does the math.
+
+What is left is therefore **a difference of one signature verification** between a known and
+an unknown id. A caller can repeat the check without limit and average the noise away,
+because refusals are never cached (see [Caching](#caching)) and the check needs no capability.
+The caller needs only a candidate key (public keys are public), not a valid signature. Whether
+to close this is Decision 8, which is **not decided**.
 
 ## Refusals and their sentences
 
@@ -928,7 +959,8 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
 | Source `urn:iki:trust:key:signer:{id}` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under a grant, not the caller's capability: the host's `Kernel::with_grants` gives the check's binding, `urn:iki:trust:check:`, the one scope `urn:cap:trust:read`, and the check issues with `issue_granted` (ikigai-core `src/endpoint.rs:2182`). |
-| Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
+| Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing as this document is written; option (b) of Decision 8, which is not decided, would make it `urn:cap:trust:check`. Before a signature verifies, every trust refusal is the one not-accepted sentence, but a known id can cost one signature verification more than an unknown one (see [What the timing still shows](#what-the-timing-still-shows)). |
+| Source `urn:iki:trust:decoy:algorithm:{algorithm}` | `urn:cap:trust:read`, held by the check's binding under the same grant as the keys. |
 | Source `urn:runtime:bundle:name:{name}` | `urn:cap:bundle:read` |
 | Sink and Delete `urn:runtime:bundle:name:{name}` (declare a bundle to run, or stop declaring it) | `urn:cap:bundle:install`, the operator's, stripped from every signed work's authority (see [Resource map](#resource-map)) |
 | Source and Sink `urn:iki:trust:statement:digest:{digest}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:statement:write`, its own capability, so a consumer that stores statements never holds the one that adds signers. |
@@ -1001,10 +1033,14 @@ Tests the implementation would need, with names in this repository's style:
 3. `a_statement_for_one_kind_is_refused_as_another`: a valid script statement, checked as a
    bundle, is `InvalidArgument`, and the same statement with its domain line edited fails
    verification.
-4. `an_unknown_signer_answers_as_a_known_one_with_a_bad_signature`: the verify endpoint is
-   wrapped with a counter. For each `sig:algorithm` and each kind of junk `sig:value`, an
-   unknown id and a known id give the same class and the same sentence, and each check counts
-   exactly one verify (the decoy for the unknown id).
+4. `an_unknown_signer_costs_the_same_verification_work_as_a_known_one`: ikigai-sign's
+   signature math is instrumented to count completed verifications (a `verify_strict`, an
+   ES256 verify, an ML-DSA verify, each half of the hybrid), not `urn:sign:verify` requests.
+   For each `sig:algorithm`, each kind of junk `sig:value`, and a `sig:signer` set to the
+   presented key and absent, an unknown id and a known id give the same class, the same
+   sentence and the **same count of completed verifications**. Under option (c) of Decision 8
+   it passes as written. Under option (a) it is written to assert the stated difference of
+   exactly one, so it fails the day the difference grows or disappears unnoticed.
 5. `a_signer_is_trusted_only_for_its_kinds_and_sources`: a table of kind and source pairs,
    including `…/ui-configs-evil`, `https://example.org.evil.example/`,
    `/srv/arrangements-staging`, `/srv/arrangements/../x`, userinfo, a redirect and a ref.
@@ -1107,7 +1143,9 @@ These are items to file once the decisions are made. None of them is code in thi
 **ikigai-sign:**
 
 16. Offer a typed verdict, either an extra representation or a public pure function, so
-    consumers stop comparing text prefixes (Decision 6).
+    consumers stop comparing text prefixes (Decision 6); and, if Decision 8 takes option (c),
+    a verify mode that always completes the signature math, without the `signer_mismatch`
+    return.
 
 **ikigai-embedded and ikigai-lisp:**
 
@@ -1152,16 +1190,29 @@ These are items to file once the decisions are made. None of them is code in thi
    key whose raw-program signatures carry no domain should not also vouch for statements. Then
    file a `program` kind with its own domain line, and move `--code-signer` onto the trust set
    after a compatibility period.
-8. **Whether the check needs a capability.** **Recommendation:** no, with the limits stated
-   here. An open check does let a caller learn something. A caller who holds a valid signed
-   package from some key learns whether that key is trusted, and for which check (kind,
-   source or publisher) it fails. That is no more than loading the package would show. A
-   caller with no valid signature learns nothing beyond what the uniform not-accepted
-   sentence and the decoy verification leave: a timing difference too small to rely on, but
-   not zero. So the list **can** be enumerated one candidate key at a time by someone who
-   holds valid signatures from those keys. It cannot be listed without
-   `urn:cap:trust:read`, which the set, its views and the key view all require. If that
-   residue is too much, the check requires `urn:cap:trust:check`, and each consumer holds it.
+8. **Whether the check needs a capability, and the timing it leaves. Not decided.** Steps 4
+   and 5 give a known and an unknown signer id the same class and sentence, but not the same
+   work: a known id whose key the caller wrote into `sig:signer`, or whose algorithm is not
+   Ed25519, costs one signature verification more than an unknown id, and refusals are not
+   cached, so a caller can repeat the check without limit (see
+   [What the timing still shows](#what-the-timing-still-shows)). A caller who holds a valid
+   signed package from some key also learns whether that key is trusted, and for which check
+   (kind, source or publisher) it fails, which is no more than loading the package would show.
+   Without `urn:cap:trust:read` the set cannot be listed, but it **can** be enumerated one
+   candidate public key at a time. Options:
+   (a) the check stays open, with that difference of one signature verification stated here
+   and in the check's documentation;
+   (b) the check requires `urn:cap:trust:check`, which each consumer's binding holds, so only
+   a caller the host already delegated to can time it;
+   (c) ikigai-sign gains a verify mode that skips the `signer_mismatch` return and always
+   decodes the value and completes the signature math, and the host holds one decoy key per
+   algorithm (`urn:iki:trust:decoy:algorithm:{algorithm}`), so a known and an unknown id cost
+   the same verification for every `sig:algorithm`.
+   **Recommendation:** (c), with (a) as the stated state until ikigai-sign ships that mode.
+   (c) removes the difference where it arises, keeps the check usable by any loader without a
+   grant, and needs only an additive mode in ikigai-sign (follow-on item 16). (b) does not
+   remove the difference; it only narrows who can measure it, and every consumer binding would
+   still be able to. Until (c) ships, (a) is honest about the residue, and test 4 pins it.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
