@@ -278,7 +278,7 @@ them in its `ceiling` is refused when it is loaded.
 | `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
 | `urn:iki:trust:statement:digest:{digest}` | One signed statement, named by `sha256-` and the hex SHA-256 of its bytes, the digest ikigai-sign puts in `sig:contentHash` (there spelled `sha256:`). Write-once. | Atom, holds content | Source, Sink (write-once) |
 | `urn:iki:trust:check:kind:{kind}` | The one verification action for the kinds that load through a statement (`bundle`, `script`, `arrangement`): given a name, a statement, its signature, the source and the content digest the consumer computed (and for a bundle the description), it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
-| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `signer` (the signer key id from core's signature node), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document), `sig` (the signature core carries in the document) and `source`. The same steps, split at the signature, and the same sentences as the statement check; it answers the signer id and publisher, or the not-accepted sentence. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
+| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `name` (the document's `app:name`), `signer`, `algorithm` and `value` (the three fields of core's `app:Signature` node, copied as they are), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document) and `source`. The check builds ikigai-sign's graph itself (see below). The same steps, split at the signature, and the same sentences as the statement check; it answers the name, the signer id and the publisher, or the not-accepted sentence. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
 
 The signer atoms are the only state. In the design recommended under
 [Decisions](#decisions-for-brian), they are stored in one file (see the next section), so
@@ -303,6 +303,36 @@ the statement alone.
 the same code path as the statement check from step 4 on: the signer lookup with the decoy,
 one `urn:sign:verify` over `in`, then kind (`application`) and source, and every outcome that
 is not `valid:` is the one not-accepted sentence.
+
+**One template, two argument sets.** `urn:iki:trust:check:kind:application` is the template
+`urn:iki:trust:check:kind:{kind}` with `{kind}` = `application`; it is one endpoint, not a
+second binding. The endpoint reads `{kind}` first and takes the argument set that value names:
+`application` takes `name`, `signer`, `algorithm`, `value`, `in` and `source`; `bundle`,
+`script` and `arrangement` take the statement set under
+[Verification](#verification-with-ikigai-signs-calls). An argument from the other set, or a
+missing one, is `InvalidArgument` on that argument, before the trust set is consulted.
+
+**Who builds ikigai-sign's graph.** Core's signature is an `app:Signature` node with a signer
+key id, an algorithm (`ed25519`) and a value (ikigai-core
+`docs/design/application-document.md`, section 4). `urn:sign:verify` takes ikigai-sign's own
+Turtle graph (`sig:contentHash`, `sig:algorithm`, `sig:value`, optionally `sig:signer`). Core's
+node does not change. **The check builds the graph**, from the caller's arguments only, before
+step 4 and so before it knows whether the id is present: `sig:contentHash` is `sha256:` over
+`in`, which the check computes; `sig:algorithm` is the `algorithm` argument; `sig:value` is the
+`value` argument, unchanged; and the graph has **no** `sig:signer`. The graph is therefore
+byte-identical for a known and an unknown id, it never contains a key from the trust set, and
+with no `sig:signer` ikigai-sign's `signer_mismatch` return never fires, so a known key and the
+Ed25519 decoy both reach the signature math for an `ed25519` document. An `algorithm` other
+than `ed25519` is not refused early: it reaches step 5 like any other value and gives the
+not-accepted sentence there, for a known id and an unknown one alike.
+
+**What `in` must be.** Before step 4, without touching a key, the check requires that `in`
+begins with the bytes `ikigai-application-v1\n`, that its second line equals the `name`
+argument, and that the rest is a `b3:` version digest followed by nothing. Otherwise it is
+`InvalidArgument` on `in`. `name` follows core's rule (one segment, no `:`, see
+[Verification](#verification-with-ikigai-signs-calls)); a `name` that fails it is
+`InvalidArgument` on `name`. These checks run on the caller's input alone, so they answer the
+same for every signer id.
 
 **Who may read a draft's flag.** A draft that did not pass the application check is flagged.
 The sender's answer to the arrival, and anything readable without `urn:cap:trust:read`, says
@@ -939,6 +969,7 @@ bundle, a script, an arrangement.
 |---|---|---|
 | Steps 4 and 5, any outcome that is not a `valid:` verdict: no trust set, an unknown signer, a verdict that is not `valid:`, any `Err` from `urn:sign:verify` (graph or key), an unresolvable key (one sentence for all) | `Denied` | This host does not accept work signed by {presented signer id}. |
 | Missing signature | `Denied` | {name} has no signature, so it cannot be accepted on a signature. |
+| Application check: `in` does not begin with `ikigai-application-v1` and a line feed, its name line differs from `name`, or the rest is not a `b3:` digest (before the trust set is consulted) | `InvalidArgument` (`in`) | The signed bytes for {name} are not an application document's signed form, so they cannot be checked. |
 | A signature over 16,384 bytes or not UTF-8 (step 1, before the trust set is consulted) | `InvalidArgument` (`sig`) | The signature for {name} is too large or is not text, so it cannot be checked. |
 | Malformed statement | `InvalidArgument` (`statement`) | The statement for {name} is not a valid signed statement: {what is wrong, naming the line}. |
 | A signature for another kind | `InvalidArgument` (`statement`) | {name} was signed as {other kind}, not as {kind}, so it cannot be accepted as {kind}. |
@@ -1211,7 +1242,13 @@ These are items to file once the decisions are made. None of them is code in thi
     draft, flagged if unsigned or untrusted, and is activated only by a person's publish.
     Unload data-only arrangements whose signer leaves (test 11).
 14. On ikigai-core: map core's signature node's "signer key id" to this design's signer id,
-    so that core's `UnknownSigner` means "not trusted for `application` and this source".
+    so that core's `UnknownSigner` means "not trusted for `application` and this source". The
+    loader passes the node's three fields to `urn:iki:trust:check:kind:application` as they
+    are, and the check builds ikigai-sign's graph; core's node does not change. And: core's
+    arrival answer shows one value, "a draft, not vouched for by a signer this host trusts",
+    where its note lists two refusals, `BadSignature` and `UnknownSigner` (section 11). The
+    note should say that both reach the sender as that one value and stay distinct only in the
+    log and the flag detail that needs `urn:cap:trust:read`.
 15. Settle Decisions 21 and 22 between this document and the ui-config note, and make the
     note's `[ui.config]` policy read the trust set rather than keep its own list.
 
