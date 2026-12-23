@@ -220,10 +220,18 @@ segment boundary.
 ## Resource map
 
 All names are singular and type-first. The bare type is the whole set, and every partition is
-by a named key. A key value is one segment with no colon. So the signer id and the statement
+by a named key. Each name in the table below was checked against that rule: the types are
+`signer`, `key`, `statement`, `check` (under `urn:iki:trust`) and `bundle` (under
+`urn:runtime`); the keys are `id`, `signer`, `kind`, `digest` and `name`; and every key value
+is one segment with no colon. A key value is one segment with no colon. So the signer id and the statement
 digest are both spelled `sha256-` and 64 lowercase hex digits, with a hyphen, not a colon.
-`urn:iki:trust:signer:id:{id}` then matches one segment only, and cannot also match the
-`…:key` view below it. The statement sits under the trust type because it exists only for the
+The signer's key is its own type, `urn:iki:trust:key:signer:{id}`, not a suffix on the signer
+atom (Decision B of the owner, 2026-12-22). A template does not stop a value at a colon: in
+core a final `{var}` captures the remainder (ikigai-core `src/grammar.rs:102-105`). So each
+endpoint validates its own key value: `{id}` must be `sha256-` and 64 lowercase hex digits,
+`{kind}` one of the kinds under [Names](#names), `{digest}` `sha256-` and 64 lowercase hex
+digits, `{name}` the kind's name grammar. Any other value is `NotFound`, so
+`urn:iki:trust:signer:id:x:key` names nothing. The statement sits under the trust type because it exists only for the
 trust check. Content digests inside a statement (`blake3:…`, `sha256:…`) are values, not
 names, and keep the spelling their crates give them.
 
@@ -241,7 +249,8 @@ them in its `ceiling` is refused when it is loaded.
 | Name | What it is | Atom or composition | Verbs |
 |---|---|---|---|
 | `urn:iki:trust:signer:id:{id}` | One signer entry: its key, publisher, kinds, sources, ceiling and optional `replaces`. | Atom, holds state | Source, Sink (add or update), Delete (remove) |
-| `urn:iki:trust:signer:id:{id}:key` | That signer's public key as SPKI PEM, served from the entry so it can be passed to `urn:sign:verify` as `key=`. | Composition: a view of the signer atom | Source |
+| `urn:iki:trust:key:signer:{id}` | That signer's public key as SPKI PEM, served from the entry so it can be passed to `urn:sign:verify` as `key=`. | Composition: a view of the signer atom | Source |
+| `urn:runtime:bundle:name:{name}` | One bundle the operator declared to run here: its source, and optionally a pinned statement digest. Under the `urn:runtime:bundle:` type this repository already reserves and seals, so no loaded module can answer for it (`crates/ikigai-runtime/src/space.rs:46-50`). | Atom, holds state | Source, Sink (declare), Delete |
 | `urn:iki:trust:signer` | The whole trust set, as the bare type: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
 | `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
 | `urn:iki:trust:statement:digest:{digest}` | One signed statement, named by `sha256-` and the hex SHA-256 of its bytes, the digest ikigai-sign puts in `sig:contentHash` (there spelled `sha256:`). Write-once. | Atom, holds content | Source, Sink (write-once) |
@@ -310,7 +319,7 @@ MCowBQYDK2VwAyEA…
 The key is inline. ikigai-lisp anchors trust on a key IRI and warns that "whoever can write that
 resource can swap the key" (ikigai-lisp `src/lib.rs:823-825`). Putting the key in the trust set
 itself means the only way to change a trusted key is to change the trust set. The host serves
-each key as `urn:iki:trust:signer:id:{id}:key`, a `urn:` IRI that ikigai-sign accepts
+each key as `urn:iki:trust:key:signer:{id}`, a `urn:` IRI that ikigai-sign accepts
 (ikigai-sign `src/lib.rs:1960`). Unlike ikigai-embedded's `urn:codekey:{file}`
 (ikigai-embedded `src/lib.rs:2159-2180`), reading it needs `urn:cap:trust:read` (see
 [Capabilities](#capabilities)).
@@ -707,7 +716,7 @@ goes to the host's log, which an operator reads.
    )
    .with_arg("in", ArgRef::Inline(statement_bytes))
    .with_arg("sig", ArgRef::Inline(sig_graph_bytes))
-   .with_arg("key", ArgRef::Inline(format!("urn:iki:trust:signer:id:{id}:key").into_bytes()));
+   .with_arg("key", ArgRef::Inline(format!("urn:iki:trust:key:signer:{id}").into_bytes()));
    // Under the authority the host delegated to this binding, never the caller's.
    // Any Err, like any verdict that is not `valid:`, is the not-accepted sentence.
    let accepted = match inv.issue_granted(verify).await {
@@ -827,7 +836,7 @@ These rules come from the existing decisions and hold for all three kinds.
   with `state=published` (ikigai-script `src/endpoints.rs:728-744`). The person must be an
   identity, not an anonymous or unstamped capability (ikigai-script `src/authority.rs:369`).
 - **A signature never makes a bundle run on its own.** A signed bundle runs only because an
-  operator declared it. That act is a Sink of the bundle atom `urn:iki:bundle:name:{name}`
+  operator declared it. That act is a Sink of the bundle atom `urn:runtime:bundle:name:{name}`
   (name grammar as for the check's `name`). The Sink names the source to fetch from and may
   pin a statement digest. It requires `urn:cap:bundle:install`, a capability proposed here
   that is the operator's and, like `urn:cap:trust:write`, is never in any signed work's
@@ -867,8 +876,10 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 | Source `urn:iki:trust:signer`, `urn:iki:trust:signer:kind:{kind}`, `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:read` |
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
-| Source `urn:iki:trust:signer:id:{id}:key` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under a grant, not the caller's capability: the host's `Kernel::with_grants` gives the check's binding, `urn:iki:trust:check:`, the one scope `urn:cap:trust:read`, and the check issues with `issue_granted` (ikigai-core `src/endpoint.rs:2182`). |
+| Source `urn:iki:trust:key:signer:{id}` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under a grant, not the caller's capability: the host's `Kernel::with_grants` gives the check's binding, `urn:iki:trust:check:`, the one scope `urn:cap:trust:read`, and the check issues with `issue_granted` (ikigai-core `src/endpoint.rs:2182`). |
 | Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
+| Source `urn:runtime:bundle:name:{name}` | `urn:cap:bundle:read` |
+| Sink and Delete `urn:runtime:bundle:name:{name}` (declare a bundle to run, or stop declaring it) | `urn:cap:bundle:install`, the operator's, stripped from every signed work's authority (see [Resource map](#resource-map)) |
 | Source and Sink `urn:iki:trust:statement:digest:{digest}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:statement:write`, its own capability, so a consumer that stores statements never holds the one that adds signers. |
 
 No action here needs `urn:cap:sign`. The host verifies and never signs.
@@ -1009,7 +1020,7 @@ These are items to file once the decisions are made. None of them is code in thi
 5. Define the bundle's statement and its description file: the `bundle` domain line, the
    `blake3:` artifact digest, and the `description` digest over a file that holds the world,
    WIT version, ceiling, budgets, import bindings, verbs, purity and publisher.
-6. Add the bundle atom `urn:iki:bundle:name:{name}` and `urn:cap:bundle:install`. Make the
+6. Add the bundle atom `urn:runtime:bundle:name:{name}` and `urn:cap:bundle:install`. Make the
    loader check a declared bundle before `load_artifact`, and refuse to compile anything that
    fails.
 7. Add the signer's ceiling and the bundle's ceiling as terms of the grant meet, and the
@@ -1133,7 +1144,7 @@ These are items to file once the decisions are made. None of them is code in thi
    the operator's word, because a key cannot be trusted to name itself, and a key IRI can be
    repointed by whoever can write it (ikigai-lisp `src/lib.rs:823-825`).
 15. **Which act makes a signed bundle run.** Options: (a) an operator's Sink of
-   `urn:iki:bundle:name:{name}`, which names the bundle and its source; (b) any bundle a
+   `urn:runtime:bundle:name:{name}`, which names the bundle and its source; (b) any bundle a
    trusted signer places at a trusted source. **Recommendation:** (a). A signature proves
    authorship and never publishes a program. Under (b), a signer could make code run on every
    host that trusts it just by publishing.
