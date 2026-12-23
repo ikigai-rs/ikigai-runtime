@@ -440,6 +440,7 @@ publisher {publisher IRI}
 signer {signer id}
 ceiling {urn:cap: scope}             ← zero or more, sorted
 description {blake3 digest}          ← bundle only
+form {outline|sexpr|turtle|jsonld}   ← arrangement only
 ```
 
 An example for a bundle:
@@ -484,9 +485,10 @@ description itself.
   control character (Unicode category Cc).
 - Fields come in this order, and each appears exactly as often as stated: the domain line;
   `digest` once; `name` once; `publisher` once; `signer` once; `ceiling` zero to 64 times;
-  then, for a bundle only, `description` once. A field out of order, repeated when it may
-  not be, or belonging to another kind (`description` in a script or arrangement statement)
-  is refused.
+  then, for a bundle only, `description` once; then, for an arrangement only, `form` once,
+  one of `outline`, `sexpr`, `turtle` or `jsonld`. A field out of order, repeated when it may
+  not be, or belonging to another kind (`description` in a script or arrangement statement,
+  `form` in a bundle or script statement) is refused.
 - `ceiling` values are in strictly ascending byte order. So a duplicate is refused, not
   merged. A data-only arrangement's statement has no `ceiling` lines.
 - `name` follows its kind's name grammar. `signer` is `sha256-` and 64 lowercase hex digits.
@@ -637,7 +639,20 @@ Otherwise it is refused, `InvalidArgument` on `content`.
 
 **2. Parse it to one graph, by its declared form.** The form comes from the source's media
 type or file extension, and a file that does not parse as that form is refused, never retried
-as another form.
+as another form. When the source gives both and they disagree (a `.ttl` file served as
+`application/ld+json`), the file is refused, `InvalidArgument` on `content`, and neither is
+preferred. When it gives neither, the file is refused the same way.
+
+**The form is signed.** The media type and the extension are chosen by whoever serves the
+file, not the signer, and one byte string can be valid in two forms with two different graphs.
+So an arrangement statement carries a `form` line (see [the exact grammar](#the-statement)),
+and after the signature verifies the check refuses a statement whose `form` differs from the
+form the case test parsed, `InvalidArgument` on `content`. A mirror therefore cannot make a
+signed file load as a graph its signer never meant. For an application document the form needs
+no signing: core's signature is over the graph's version (section 4), so a different form that
+yields a different graph has a different version and its signature does not verify. An
+unsigned data-only file from a local `dir:` source has no signature to bind the form to; there
+the form comes from the extension alone, and the operator chose that directory.
 
 | Form | What is parsed | What runs |
 |---|---|---|
@@ -649,21 +664,66 @@ as another form.
 Every form is held to core's other bounds (section 9): at most 4,096 parts and 65,536 nodes.
 Exceeding one is a refusal, never a truncation.
 
-**3. Decide on the graph, by full IRIs.** The graph holds a program if it has any of these,
-compared as full IRIs after prefixes and contexts are expanded:
+**3. Find the root.** The root of a graph is the one node that is the subject of at least one
+triple and the object of none. A graph with an `app:Application` node has that node as its
+root, and it must also meet this definition. A graph with no `app:Application` must have
+exactly one such node, and that node must be typed with the ui-config class on the data-only
+list. A graph with no such node, or more than one, is refused, `InvalidArgument` on
+`content`. A blank node anywhere is refused, as core refuses it (section 11, `BlankNode`), so
+"the same node" is always an IRI comparison.
 
-- a node typed `app:Program` (core's program node, section 1);
-- a triple whose predicate is `app:programs`, `app:language` or `app:answers` (section 1);
-- a screen whose text is a Lisp screen rather than an outline or s-expression datum (the
-  Lisp screens ikigai-ui compiles, ikigai-ui `src/lib.rs:29-32`), named by the term ikigai-ui
-  publishes for it (follow-on item 11);
-- **any term in core's `app:` namespace or ikigai-ui's namespace that is not on the published
-  data-only list.** The test is an allow-list: a term the verifier does not know is treated
-  as a program.
+**4. Decide on the graph, by full IRIs, with an allow-list over every namespace.** Every
+predicate and every class (every object of `rdf:type`) in the graph, in **any** namespace, is
+compared as a full IRI, after prefixes and contexts are expanded, with the **data-only
+list**. A term that is not on the list makes the file a program. There is no namespace the
+test skips: a term in a third namespace (`https://example.org/ns#run`) counts exactly as an
+unknown `app:` term does. The namespaces in play today are:
 
-A graph that has none of these is data-only.
+- core's vocabulary, `app:` = `https://ikigai-rs.dev/ns/app#` (ikigai-core
+  `docs/design/application-document.md`, decision 11), and core's kernel vocabulary `ik:` =
+  `https://ikigai-rs.dev/ns#` (the same note, section 10);
+- ikigai-ui's vocabulary. ikigai-ui's public design names its resources under
+  `urn:iki:ui:` (ui-config note, section 1) but publishes no vocabulary namespace IRI for a
+  ui-config's predicates and classes yet. Follow-on item 11 asks it to publish one, with the
+  list. Until it does, the list has no ikigai-ui terms, so every ui-config is a program and
+  takes the draft path: the rule fails toward the draft, never toward loading;
+- `rdf:` = `http://www.w3.org/1999/02/22-rdf-syntax-ns#`, of which only `rdf:type`,
+  `rdf:first`, `rdf:rest` and `rdf:nil` are on the list.
 
-**4. The edge cases.**
+The data-only list names screens, elements, slots, flows, flow steps and their gates as data,
+setting defaults, theme tokens, and the ui-config class. Nothing in `app:` is on it in format 1:
+`app:Program`, `app:programs`, `app:language`, `app:answers`, `app:arrangement`, `app:Request`,
+`app:Lens`, `app:Need` and `app:authority` all make the file a program, and so does a Lisp
+screen (ikigai-ui `src/lib.rs:29-32`). Because every term is checked, the program markers of
+core's section 1 need no list of their own: they are simply not on the allow-list.
+
+**5. What the test does with values.** The allow-list governs terms. These cases are about
+what a value holds:
+
+- **An element, flow gate or lens that names a script or a `urn:lisp:` resource by IRI.** A
+  program. Any object IRI under `urn:script:` or `urn:lisp:`, or under any type the host marks
+  as running code, makes the file a program, whatever predicate holds it. Naming code that
+  runs when the screen is shown is holding a program, even if the code is stored elsewhere.
+- **A lens's SPARQL text.** A program. A lens is `app:Lens`, which is not on the list, and a
+  query text in any literal on a lens or anywhere else is not data: it reads across resources
+  and can name a `SERVICE`. A data-only ui-config names a lens the host already has, by IRI,
+  and an IRI naming a lens is on the list only under the host's own lens type.
+- **A setting default or theme value that holds stylesheet or script text.** Refused,
+  `InvalidArgument` on `content`, in every case: the ui-config note forbids a ui-config to
+  "ship stylesheet text or script" (section 3), so such a file is neither loaded nor a draft.
+  Each predicate on the data-only list carries a value grammar (a theme token is a color, a
+  length, a number or a name; a setting default is the setting's own type), and a literal that
+  does not match its predicate's grammar is refused this way.
+- **An include other than an inline JSON-LD context.** Refused, `InvalidArgument` on
+  `content`. The test reads one file and fetches nothing, so a file whose meaning depends on
+  another (`owl:imports`, a remote `@context`, an outline or s-expression include) cannot be
+  tested and is not loaded. `owl:imports` is not on the list, but it is refused rather than
+  sent to the draft path, because even core's loader would have to fetch to read it.
+
+A graph whose root passes step 3 and whose every term and value passes steps 4 and 5 is
+data-only.
+
+**6. The edge cases.**
 
 - **An empty file, or one that is only comments or whitespace,** is not a ui-config: it has no
   root. It is refused, `InvalidArgument` on `content`, in both cases and from every source.
@@ -675,7 +735,8 @@ A graph that has none of these is data-only.
   `docs/design/application-document.md`, section 1), and none of those is a program marker in
   step 3. Until Decision 24 is made, an implementation refuses such a file,
   `InvalidArgument` on `content`, rather than give it either identity.
-- **A file with more than one root, or none,** is refused, `InvalidArgument` on `content`.
+- **A file with more than one root, or none,** is refused, `InvalidArgument` on `content`
+  (step 3).
 
 **Why a signer cannot move a program into the data-only case.** The test reads only the
 content bytes. The statement's domain line, its fields, and anything the signer controls
@@ -683,8 +744,10 @@ outside the content are not inputs, so no choice of domain line or field changes
 choice of form does not either: all four forms are parsed to one graph and the same rule runs
 on it, by full IRI, so a prefix, an alias or a JSON-LD context cannot rename `app:Program`
 into something else, and a remote context that could mean one thing at check time and
-another at load time is refused. A new or misspelled term counts as a program, so a field the
-verifier does not know fails toward the draft. Finally, the host loads the graph it tested,
+another at load time is refused. Which form is parsed is signed in the `form` line, so a
+mirror cannot pick a second form for the same bytes. Every predicate and class, in every
+namespace, is on the allow-list or makes the file a program, so a new, misspelled or foreign
+term fails toward the draft. Finally, the host loads the graph it tested,
 from the same bytes, never a second fetch or a second parse with another reader.
 
 ### The signed package
@@ -833,7 +896,9 @@ goes to the host's log, which an operator reads.
 8. **Does the content match?** If the `digest` argument does not equal the statement's
    `digest` line, refuse with the digest-mismatch sentence. For a bundle, the check also
    takes `description` (the description bytes), hashes it, and compares the result with the
-   `description` line before it parses anything in it.
+   `description` line before it parses anything in it. For an arrangement, the statement's
+   `form` line must equal the form the case test parsed, or the check refuses,
+   `InvalidArgument` on `content`.
 9. **Answer** the record described under [Resource map](#resource-map).
 
 Steps 1 to 3 run before any cryptography, so a malformed or mislabeled statement costs the
@@ -883,6 +948,7 @@ bundle, a script, an arrangement.
 | Name mismatch | `InvalidArgument` (`name`) | The package for {requested name} is signed for another name, so it cannot be loaded as {requested name}. |
 | Digest mismatch | `InvalidArgument` (`digest`) | {name} from {source} hashes to {actual}, not the {claimed} its statement signs. |
 | A name that fails its kind's grammar | `InvalidArgument` (`name`) | {name} is not a valid name for {kind}. |
+| An arrangement whose signed `form` is not the form it was parsed as | `InvalidArgument` (`content`) | {name} was signed as one written form and served as another, so it cannot be loaded. |
 | Description digest mismatch (bundle) | `InvalidArgument` (`description`) | The description for {name} hashes to {actual}, not the {claimed} its statement signs. |
 | A description field that disagrees with the statement (name, publisher or ceiling) | `InvalidArgument` (`description`) | The description for {name} says a different {field} from its signed statement, so it is refused. |
 | A source that is not https, or that carries userinfo | `InvalidArgument` (`source`) | {name} was fetched from a source this host never accepts: only https without a user name or password. |
@@ -1131,9 +1197,11 @@ These are items to file once the decisions are made. None of them is code in thi
 
 **UI arrangements (the host that loads them, and ikigai-ui):**
 
-11. In ikigai-ui: publish the case test's closed list of data-only terms for each of the four
-    forms (outline, s-expression datum, Turtle, JSON-LD), and the bounded parse for each, so a
-    verifier decides the case before it trusts anything in the file.
+11. In ikigai-ui: publish a vocabulary namespace IRI for a ui-config's predicates and classes,
+    the ui-config class a root is typed with, the case test's closed list of data-only terms
+    with a value grammar for each predicate, and the bounded parse for each of the four forms
+    (outline, s-expression datum, Turtle, JSON-LD), so a verifier decides the case before it
+    trusts anything in the file.
 12. Load from `dir:`, `url:` (https only) and `git:` sources. Run the case test on the bytes.
     Send a file that holds a program down core's path, checking its signature through
     `urn:iki:trust:check:kind:application`. Check a data-only file as an `arrangement`
