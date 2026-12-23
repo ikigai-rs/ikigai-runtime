@@ -579,8 +579,9 @@ owner's decision of 2026-12-22). In any of the four forms:
 
 1. **A data-only arrangement** (it holds no program) loads on a trusted signature, through
    the statement shape with the domain line `ikigai-signed/1 arrangement`. Its content digest
-   is `sha256:` over the file's exact bytes. This holds for a Turtle or JSON-LD file too,
-   including one with an `app:Application` root, as long as it holds no program.
+   is `sha256:` over the file's exact bytes. This holds for a Turtle or JSON-LD file too.
+   Whether it holds for a file whose root is an `app:Application` and that holds no program is
+   **not decided**: that is Decision 24, and this section does not assume an answer.
 2. **An arrangement that holds a program** is an application document. It is identified and
    signed exactly as core says, unchanged: its version is the `b3:` content id over the
    canonical N-Triples of its graph without the signature and status triples, and the signed
@@ -666,9 +667,14 @@ A graph that has none of these is data-only.
 
 - **An empty file, or one that is only comments or whitespace,** is not a ui-config: it has no
   root. It is refused, `InvalidArgument` on `content`, in both cases and from every source.
-- **A Turtle or JSON-LD file with an `app:Application` root and no program** is data-only. Its
-  root makes it a valid core document, but under Decision 4 the case is decided by program or
-  no program, so it loads through the statement like any other data-only file.
+- **A file with an `app:Application` root and no program** is **not decided** (Decision 24).
+  Decision 4 says a ui-config that holds a program is an application document; it does not say
+  that an application document without a program is a ui-config. Core gives that root an
+  `app:arrangement` (a kernel topology), `app:Request`s (named sinks and deletes), `app:Lens`es
+  (a program or a door), `app:Need`s and `app:authority` (ikigai-core
+  `docs/design/application-document.md`, section 1), and none of those is a program marker in
+  step 3. Until Decision 24 is made, an implementation refuses such a file,
+  `InvalidArgument` on `content`, rather than give it either identity.
 - **A file with more than one root, or none,** is refused, `InvalidArgument` on `content`.
 
 **Why a signer cannot move a program into the data-only case.** The test reads only the
@@ -1052,8 +1058,9 @@ Tests the implementation would need, with names in this repository's style:
    `a_package_signed_for_one_name_is_refused_under_another`.
 9. `a_signed_application_document_lands_as_a_draft`,
    `an_unsigned_or_untrusted_application_document_lands_as_a_flagged_draft`,
-   `a_data_only_arrangement_loads_on_a_statement_in_each_of_the_four_forms` (including a
-   Turtle file with an `app:Application` root and no program),
+   `a_data_only_arrangement_loads_on_a_statement_in_each_of_the_four_forms`,
+   `an_application_root_without_a_program_has_one_identity` (written once Decision 24 is
+   made: the file has exactly the identity the chosen option gives it, at every door),
    `an_unsigned_data_only_arrangement_loads_only_from_a_local_directory_under_local_only`
    (refused from `url:` and `git:` whatever the setting, and under the default `refuse`),
    `an_arrangement_holding_a_program_never_loads_through_a_statement`, and
@@ -1309,3 +1316,30 @@ These are items to file once the decisions are made. None of them is code in thi
    changes only a draft's flag. **Rejected:** intersecting the signer entry's ceiling into an
    application document's authority, which would make an unsigned document, published by the
    same person, hold more than a signed one.
+24. **A file with an `app:Application` root and no program. Not decided.** Decision 4 makes a
+   ui-config that holds a program an application document. It does not make an application
+   document without a program a ui-config. Core's root may carry an `app:arrangement` (a
+   kernel topology), `app:Request` (a named sink or delete), `app:Lens` (a program or door),
+   `app:Need` and `app:authority` (ikigai-core `docs/design/application-document.md`,
+   section 1). If such a file were data-only here and an application document at core's door,
+   one file would have core's `b3:` version at one door and a `sha256:` statement digest at
+   the other. Each option below gives it exactly one identity. Options:
+   (a) **any file with an `app:Application` root takes core's path** and lands as a draft,
+   program or not. Its one identity is core's `b3:` version over canonical N-Triples; it is
+   never checked as an `arrangement` statement, and a statement served beside it is ignored.
+   (b) **it is data-only only if it holds nothing but screens and setting defaults**: no
+   `app:arrangement`, `app:Request`, `app:Lens`, `app:Need` or `app:authority`, and no term
+   outside the data-only list. Such a file's one identity is the `sha256:` statement digest,
+   and core's loader must refuse it (it is not an application document anywhere); a file
+   with any of those terms takes core's path, with core's `b3:` version only.
+   (c) **as the previous revision wrote it**: any such file without a program marker is
+   data-only, identity `sha256:`, and core's loader must refuse every file the case test calls
+   data-only, including one with a topology, requests or authority.
+   **Recommendation:** (a). The root is the author saying "this is an application document",
+   and core already defines that document's identity, vocabulary check and draft; taking it at
+   its word means no file is ever offered at both doors, and nothing that can name a topology,
+   a request, a door or an authority can load on a signature alone. A data-only ui-config
+   loses nothing: it is written with the ui-config's own root (see [the case test](#the-case-test)),
+   not core's. (b) is safe but needs core's loader to know the ui-config rule and refuse a
+   valid core document; (c) lets a signed file that names a kernel topology and requests load
+   without a person's publish, against "never lets something skip a draft state".
