@@ -164,8 +164,10 @@ These are the facts the design builds on. Each one was read from the file named.
 
   The id depends only on the key. An ordinary `openssl … | sha256sum` does not compute it,
   so the host's command line gains `trust id <key file>` (follow-on item 4).
-- **Kind.** What a signed thing is: `bundle`, `script` or `arrangement`. A signer is trusted
-  for a set of kinds, never for "anything".
+- **Kind.** What a signed thing is: `bundle`, `script`, `arrangement` (a data-only
+  arrangement, through a statement) or `application` (an arrangement that holds a program,
+  signed as core says). A signer is trusted for a set of kinds, never for "anything", so
+  trusting a key for data-only arrangements does not also make its programs unflagged.
 - **Source.** Where the host fetched the thing from. There are three source forms:
   - `dir:` followed by an absolute path, for a directory on this machine;
   - `url:` followed by an `https:` URL prefix;
@@ -243,7 +245,8 @@ them in its `ceiling` is refused when it is loaded.
 | `urn:iki:trust:signer` | The whole trust set, as the bare type: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
 | `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
 | `urn:iki:trust:statement:digest:{digest}` | One signed statement, named by `sha256-` and the hex SHA-256 of its bytes, the digest ikigai-sign puts in `sig:contentHash` (there spelled `sha256:`). Write-once. | Atom, holds content | Source, Sink (write-once) |
-| `urn:iki:trust:check:kind:{kind}` | The one verification action: given a statement, its signature, the source and the content digest the consumer computed, it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
+| `urn:iki:trust:check:kind:{kind}` | The one verification action for the kinds that load through a statement (`bundle`, `script`, `arrangement`): given a name, a statement, its signature, the source and the content digest the consumer computed (and for a bundle the description), it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
+| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `signer` (the signer key id from core's signature node), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document), `sig` (the signature core carries in the document) and `source`. The same steps, split at the signature, and the same sentences as the statement check; it answers the signer id and publisher, or the not-accepted sentence. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
 
 The signer atoms are the only state. In the design recommended under
 [Decisions](#decisions-for-brian), they are stored in one file (see the next section), so
@@ -262,6 +265,21 @@ The answer of `urn:iki:trust:check:kind:{kind}` is a small record, not just a ye
 A consumer takes the authority it runs under from this record (see
 [What a signature never does](#what-a-signature-never-does)). It never takes authority from
 the statement alone.
+
+**The application check is its own resource,** so that core's loader asks the trust set
+"whose signature counts" by name and does not re-implement kind and source matching. It is
+the same code path as the statement check from step 4 on: the signer lookup with the decoy,
+one `urn:sign:verify` over `in`, then kind (`application`) and source, and every outcome that
+is not `valid:` is the one not-accepted sentence.
+
+**Who may read a draft's flag.** A draft that did not pass the application check is flagged.
+The sender's answer to the arrival, and anything readable without `urn:cap:trust:read`, says
+only "a draft, not vouched for by a signer this host trusts", one value for unsigned, unknown
+signer, untrusted for this source and does not verify. So a sender cannot learn "unknown
+signer" against "does not verify" from the flag, which would rebuild the membership oracle
+closed under [Verification](#verification-with-ikigai-signs-calls). The cause is in the host's
+log and on the draft's flag detail, which only a holder of `urn:cap:trust:read` reads: the
+operator, and a reviewer the operator gives that scope.
 
 ## Where the trust set lives
 
@@ -599,7 +617,7 @@ Exceeding one is a refusal, never a truncation.
 compared as full IRIs after prefixes and contexts are expanded:
 
 - a node typed `app:Program` (core's program node, section 1);
-- a triple whose predicate is `app:programs`, `app:language`, `app:answers` or `app:source`;
+- a triple whose predicate is `app:programs`, `app:language` or `app:answers` (section 1);
 - a screen whose text is a Lisp screen rather than an outline or s-expression datum (the
   Lisp screens ikigai-ui compiles, ikigai-ui `src/lib.rs:29-32`), named by the term ikigai-ui
   publishes for it (follow-on item 11);
@@ -836,7 +854,7 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
 | Source `urn:iki:trust:signer:id:{id}:key` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under the trust space's authority, not the caller's. How the trust space holds that capability for its own sub-request is settled in follow-on item 3. |
-| Source `urn:iki:trust:check:kind:{kind}` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
+| Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
 | Source and Sink `urn:iki:trust:statement:digest:{digest}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:statement:write`, its own capability, so a consumer that stores statements never holds the one that adds signers. |
 
 No action here needs `urn:cap:sign`. The host verifies and never signs.
