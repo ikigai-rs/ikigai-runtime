@@ -278,7 +278,7 @@ them in its `ceiling` is refused when it is loaded.
 | `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
 | `urn:iki:trust:statement:digest:{digest}` | One signed statement, named by `sha256-` and the hex SHA-256 of its bytes, the digest ikigai-sign puts in `sig:contentHash` (there spelled `sha256:`). Write-once. | Atom, holds content | Source, Sink (write-once) |
 | `urn:iki:trust:check:kind:{kind}` | The one verification action for the kinds that load through a statement (`bundle`, `script`, `arrangement`): given a name, a statement, its signature, the source and the content digest the consumer computed (and for a bundle the description), it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
-| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `name` (the document's `app:name`), `signer`, `algorithm` and `value` (the three fields of core's `app:Signature` node, copied as they are), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document) and `source`. The check builds ikigai-sign's graph itself (see below). The same steps, split at the signature, and the same sentences as the statement check; it answers the name, the signer id and the publisher, or the not-accepted sentence. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
+| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `name` (the document's `app:name`), `signer`, `algorithm` and `value` (the three fields of core's `app:Signature` node, as the document carries them; the check maps `ed25519` to ikigai-sign's `Ed25519` and gives any other `algorithm` the not-accepted sentence), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document) and `source`. The check builds ikigai-sign's graph itself (see below). The same steps, split at the signature, and the same sentences as the statement check; it answers the name, the signer id and the publisher, or the not-accepted sentence. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
 
 The signer atoms are the only state. In the design recommended under
 [Decisions](#decisions-for-brian), they are stored in one file (see the next section), so
@@ -317,14 +317,39 @@ key id, an algorithm (`ed25519`) and a value (ikigai-core
 `docs/design/application-document.md`, section 4). `urn:sign:verify` takes ikigai-sign's own
 Turtle graph (`sig:contentHash`, `sig:algorithm`, `sig:value`, optionally `sig:signer`). Core's
 node does not change. **The check builds the graph**, from the caller's arguments only, before
-step 4 and so before it knows whether the id is present: `sig:contentHash` is `sha256:` over
-`in`, which the check computes; `sig:algorithm` is the `algorithm` argument; `sig:value` is the
-`value` argument, unchanged; and the graph has **no** `sig:signer`. The graph is therefore
-byte-identical for a known and an unknown id, it never contains a key from the trust set, and
-with no `sig:signer` ikigai-sign's `signer_mismatch` return never fires, so a known key and the
-Ed25519 decoy both reach the signature math for an `ed25519` document. An `algorithm` other
-than `ed25519` is not refused early: it reaches step 5 like any other value and gives the
-not-accepted sentence there, for a known id and an unknown one alike.
+step 4 and so before it knows whether the id is present:
+
+- **One node.** The graph has exactly one node typed `sig:Signature`
+  (`https://ikigai-rs.dev/ns/sign#Signature`, ikigai-sign `src/lib.rs:171-176`), named by an
+  IRI, never a blank node. The check names it as ikigai-sign names its own,
+  `urn:sign:sha256:` and the hex SHA-256 of the `value` text (`:780-794`); ikigai-sign finds
+  the node by its type and never reads the name (`:874-879`), so the name is only a
+  deterministic choice, the same for every id.
+- **`sig:contentHash`** is `sha256:` over `in`, which the check computes.
+- **`sig:algorithm` is mapped, not copied.** Core writes `ed25519`; ikigai-sign compares
+  `sig:algorithm` with the exact string `Ed25519` (`const ALG_ED25519`, `src/lib.rs:313`, and
+  the `match fields.algorithm.as_str()` at `:1019-1028`), and answers any other spelling with
+  the verdict `invalid: unsupported algorithm` before it parses a key (`:1041-1049`). So the
+  check maps the one value `ed25519` to `Ed25519`. **Any other `algorithm` value** gets the
+  not-accepted sentence at once, before step 4, without consulting the trust set and without
+  issuing `urn:sign:verify`, so it answers the same, and costs the same, for every signer id.
+- **`sig:value`** is the `value` argument, unchanged. It must be the padded standard base64
+  (RFC 4648) of the 64-byte Ed25519 signature `R‖S`, which is what ikigai-sign decodes
+  (`B64`, `src/lib.rs:325-326`; the decode and the 64-byte check at `:1080-1084`). Core's note
+  does not fix this encoding yet; follow-on item 14 asks it to.
+- **No `sig:signer`.**
+
+The graph is therefore byte-identical for a known and an unknown id and never contains a key
+from the trust set. With no `sig:signer`, ikigai-sign's `signer_mismatch` return never fires,
+so for an `Ed25519` graph a known Ed25519 key and the Ed25519 decoy both reach the signature
+math.
+
+**An `application` entry must hold an Ed25519 key.** If a known id's key were of another
+algorithm, ikigai-sign would fail at key parse for it (`parse_ed25519_public`, `:556`) and do no
+math, while the decoy for an absent id does the math, so the timing would show the id. Core
+signs only with `ed25519`, so nothing is lost: a trust-set file whose entry lists `application`
+in its `kinds` with a key that is not Ed25519 is refused when it is loaded (see
+[Failure modes](#failure-modes)).
 
 **What `in` must be.** Before step 4, without touching a key, the check requires that `in`
 begins with the bytes `ikigai-application-v1\n`, that its second line equals the `name`
@@ -915,7 +940,10 @@ goes to the host's log, which an operator reads.
    reading it needs `urn:cap:trust:read`, the scope the host already grants the check's binding
    for keys. Format 1 serves only the `ed25519` decoy; option (c) of Decision 8 would add one
    per algorithm under the same template. Against a graph that names Ed25519 the decoy gives an
-   `invalid:` verdict; against any other algorithm ikigai-sign answers an `Err` at key parse.
+   `invalid:` verdict; against ES256, ML-DSA-65 or the hybrid ikigai-sign answers an `Err` at
+   key parse; and against a `sig:algorithm` it does not verify at all it answers the verdict
+   `invalid: unsupported algorithm`, not an `Err`, before any key is parsed (ikigai-sign
+   `src/lib.rs:1019-1028`, `:1041-1049`).
    Under the rule above every one of those is the not-accepted sentence, so for every
    `sig:algorithm` an unknown id gets the same **class and sentence** as a known id whose
    signature does not verify. It does not get the same amount of work; that is next.
@@ -975,7 +1003,7 @@ bundle, a script, an arrangement.
 
 | Condition | Class | Sentence |
 |---|---|---|
-| Steps 4 and 5, any outcome that is not a `valid:` verdict: no trust set, an unknown signer, a verdict that is not `valid:`, any `Err` from `urn:sign:verify` (graph or key), an unresolvable key (one sentence for all) | `Denied` | This host does not accept work signed by {presented signer id}. |
+| Steps 4 and 5, any outcome that is not a `valid:` verdict: no trust set, an unknown signer, a verdict that is not `valid:`, any `Err` from `urn:sign:verify` (graph or key), an unresolvable key; and, before step 4, an application check whose `algorithm` is not `ed25519` (one sentence for all) | `Denied` | This host does not accept work signed by {presented signer id}. |
 | Missing signature | `Denied` | {name} has no signature, so it cannot be accepted on a signature. |
 | Application check: `in` does not begin with `ikigai-application-v1` and a line feed, its name line differs from `name`, or the rest is not a `b3:` digest (before the trust set is consulted) | `InvalidArgument` (`in`) | The signed bytes for {name} are not an application document's signed form, so they cannot be checked. |
 | A signature over 16,384 bytes or not UTF-8 (step 1, before the trust set is consulted) | `InvalidArgument` (`sig`) | The signature for {name} is too large or is not text, so it cannot be checked. |
@@ -1102,7 +1130,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 | Failure | What happens |
 |---|---|
 | The trust set file is missing | The trust set is empty. Every check is refused. The caller sees only the not-accepted sentence; the no-trust-set sentence goes to the host's log. |
-| The file does not parse, has an unknown `format`, has two entries with one id, an id that does not match its key, or an unreadable key | The whole file is refused. New checks are refused with the not-accepted sentence, as if there were no trust set; the log, not the caller, names the file and the first problem. Work already loaded keeps the last good set and is not rechecked until the file parses again (Decision 16). A partly read trust set could trust a signer for less, or more, than the operator wrote. |
+| The file does not parse, has an unknown `format`, has two entries with one id, an id that does not match its key, an unreadable key, or an entry trusted for `application` whose key is not Ed25519 | The whole file is refused. New checks are refused with the not-accepted sentence, as if there were no trust set; the log, not the caller, names the file and the first problem. Work already loaded keeps the last good set and is not rechecked until the file parses again (Decision 16). A partly read trust set could trust a signer for less, or more, than the operator wrote. |
 | `urn:sign:verify` is not mounted | The kernel answers `Unresolved` for the verify request. Like every `Err` after the trust set is consulted, the caller sees only the not-accepted sentence, and the host logs the cause. Nothing is accepted. A host that configures a trust set must mount `ikigai_sign::space()`. |
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
@@ -1279,7 +1307,10 @@ These are items to file once the decisions are made. None of them is code in thi
 14. On ikigai-core: map core's signature node's "signer key id" to this design's signer id,
     so that core's `UnknownSigner` means "not trusted for `application` and this source". The
     loader passes the node's three fields to `urn:iki:trust:check:kind:application` as they
-    are, and the check builds ikigai-sign's graph; core's node does not change. And: core's
+    are, and the check builds ikigai-sign's graph; core's node does not change. Core's note
+    should fix the node's `value` as the padded standard base64 (RFC 4648) of the 64-byte
+    Ed25519 signature, the encoding ikigai-sign decodes, and say that its `algorithm` value
+    `ed25519` is the one the check maps to ikigai-sign's `Ed25519`. And: core's
     arrival answer shows one value, "a draft, not vouched for by a signer this host trusts",
     where its note lists two refusals, `BadSignature` and `UnknownSigner` (section 11). The
     note should say that both reach the sender as that one value and stay distinct only in the
