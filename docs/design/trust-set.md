@@ -245,10 +245,10 @@ All names are singular and type-first. The bare type is the whole set, and every
 by a named key. Each name in the table below was checked against that rule: the types are
 `signer`, `key`, `statement`, `check` (under `urn:iki:trust`) and `bundle` (under
 `urn:runtime`); the keys are `id`, `signer`, `kind`, `digest` and `name`; and every key value
-is one segment with no colon. A key value is one segment with no colon. So the signer id and the statement
+is one segment with no colon. So the signer id and the statement
 digest are both spelled `sha256-` and 64 lowercase hex digits, with a hyphen, not a colon.
 The signer's key is its own type, `urn:iki:trust:key:signer:{id}`, not a suffix on the signer
-atom (Decision B of the owner, 2026-12-22). A template does not stop a value at a colon: in
+atom (Decision 25). A template does not stop a value at a colon: in
 core a final `{var}` captures the remainder (ikigai-core `src/grammar.rs:102-105`). So each
 endpoint validates its own key value: `{id}` must be `sha256-` and 64 lowercase hex digits,
 `{kind}` one of the kinds under [Names](#names), `{digest}` `sha256-` and 64 lowercase hex
@@ -358,8 +358,8 @@ format = 1
 [[signer]]
 id = "sha256-3b1f…"                      # checked against the key on every load
 publisher = "urn:iki:publisher:name:acme" # the name this key speaks for
-kinds = ["arrangement"]
-sources = ["git:https://github.com/acme/ui-configs", "dir:/srv/arrangements"]
+kinds = ["bundle", "script"]
+sources = ["git:https://github.com/acme/components", "dir:/srv/bundles"]
 ceiling = []                              # scopes this signer's work may ever hold here
 key = """
 -----BEGIN PUBLIC KEY-----
@@ -422,7 +422,7 @@ key that is being replaced" and never widens anything. A new key is not trusted 
 its own entry states.
 
 **Remove.** Delete the entry. Deleting an id that is not present is `NotFound`. A removed
-signer's work is refused from the next check on, with the unknown-signer sentence.
+signer's work is refused from the next check on, with the not-accepted sentence.
 
 **What happens to work the signer already signed, and to work that is already loaded.** The
 rule is: whatever was accepted on a signature alone falls with the signature, and whatever a
@@ -506,7 +506,10 @@ text statement that names the description by digest, rather than a signed graph 
 description itself.
 
 **The exact grammar.** A parser accepts exactly this and refuses everything else as
-`InvalidArgument` on `statement`:
+`InvalidArgument` on `statement`, with one exception: a `name` line that fails its kind's
+grammar is `InvalidArgument` on `name`, as under
+[Verification](#verification-with-ikigai-signs-calls), so a bad name has one class wherever it
+is found:
 
 - The whole statement is at most 8,192 bytes of UTF-8. A byte-order mark is refused. A
   carriage return anywhere is refused. Every line ends with one line feed, including the
@@ -568,8 +571,9 @@ refusal (see below). Each of the three kinds already has its own content identit
 runtime's artifact digest, ikigai-script's version digest and core's application-document
 version. This design adds no fourth name for any of them. The one new identity is for the
 data-only arrangement, which has none today: a program-free file in any of the four forms is
-not an application document under the owner's decision, so core's identity does not apply
-to it.
+not an application document under Decision 4, so core's identity does not apply to it.
+Whether a file with an `app:Application` root and no program is one is Decision 24, not
+decided.
 
 | Kind | Digest | Computed over | Already defined at |
 |---|---|---|---|
@@ -607,7 +611,7 @@ signature; one that holds a program is an application document that lands as a d
 unsigned data-only one is admitted only from a local directory, by an explicit setting.
 
 **The case is decided by program or no program, never by written form** (Decision 4, the
-owner's decision of 2026-12-22). In any of the four forms:
+decided by the owner on 2026-12-22). In any of the four forms:
 
 1. **A data-only arrangement** (it holds no program) loads on a trusted signature, through
    the statement shape with the domain line `ikigai-signed/1 arrangement`. Its content digest
@@ -782,7 +786,7 @@ from the same bytes, never a second fetch or a second parse with another reader.
 
 ### The signed package
 
-A source serves three files side by side, under one stem:
+A source serves up to four files side by side, under one stem:
 
 - `{stem}`: the content. For a bundle this is the `.wasm` file; for a script, the version as
   ikigai-script stores it; for a data-only arrangement, the file. An application document is
@@ -810,8 +814,10 @@ source cannot serve a trusted signer's valid package for `debug-panel` under the
 A name follows its **kind's own grammar**, so the check never refuses a name its kind allows:
 
 - `script`: ikigai-script's rule, unchanged. 1 to 64 bytes; the first a lowercase ASCII letter
-  or digit; the rest lowercase ASCII letters, digits, `-` or `_` (ikigai-script
-  `src/name.rs:81`, `:96-107`). So `daily_report` can be signed.
+  or digit; the rest lowercase ASCII letters, digits, `-` or `_`; and not one of its reserved
+  names, `eval`, `catalog`, `public`, `outcome` and `principal` (ikigai-script
+  `src/name.rs:78`, `:81`, `:96-117`, at commit `9f2722a`). So `daily_report` can be signed,
+  and `eval` cannot.
 - `bundle` and `arrangement`: no grammar is defined for them yet, so format 1 uses the
   script rule, `[a-z0-9][a-z0-9_-]{0,63}`, until the bundle design (R3c) or the ui-config
   note defines one. A later grammar may only narrow this one for its kind.
@@ -819,9 +825,11 @@ A name follows its **kind's own grammar**, so the check never refuses a name its
   segment with no `:` (ikigai-core `docs/design/application-document.md`, section 4); the
   check takes the name core's loader already accepted and adds no rule of its own.
 
-Every one of these is one segment with no colon, slash, dot or whitespace. A `name` argument
-or line that does not match its kind's grammar is `InvalidArgument` on `name`. It runs these steps in order and stops at the
-first refusal.
+The script, bundle and arrangement grammars admit no colon, slash, dot or whitespace. An
+application name is held only to what core's section 4 says: one segment, no `:`. A `name`
+argument or a statement's `name` line that does not match its kind's grammar is
+`InvalidArgument` on `name`, in both places. The check runs these steps in order and stops at
+the first refusal.
 
 The steps are split at the signature. Before a signature verifies, the caller is
 unauthenticated: anyone can call the check with a junk signature. So before that point the
@@ -1032,7 +1040,7 @@ These rules come from the existing decisions and hold for all three kinds.
      `<config home>/script-authority/{name}` for a script (ikigai-script
      `src/authority.rs:41-42`).
 
-  **An application document is different (Decision 23, the owner's decision C).** A signer
+  **An application document is different (Decision 23).** A signer
   entry's ceiling is **not** a term of its authority. Core's meet stands unchanged: what the
   document declares (`app:authority`), what the loader allows and the host's ceiling
   (ikigai-core `docs/design/application-document.md`, section 3). So signing a document never
@@ -1099,7 +1107,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
 | A signed statement is replayed | Nothing changes. A signature carries no nonce or expiry (ikigai-lisp `src/lib.rs:816-819`), so presenting it again only proves authorship again. Acceptance depends on the host's trust set at the time, and authority on the meet above. |
-| A source serves an older, validly signed version (rollback) | A statement has no sequence and no expiry, so an older, validly signed version passes the check. For a bundle, the guard is the operator's act: the bundle Sink may pin a statement digest, and a pinned host takes no other version. A script and an application document land as drafts, so taking an older one is a person's decision at publish. **A data-only arrangement is the exposed case, and its rollback is an accepted risk in format 1** (Decision 17, the owner's decision D): it loads from a source on a signature with no pinned digest, so a source can replay an older signed copy. |
+| A source serves an older, validly signed version (rollback) | A statement has no sequence and no expiry, so an older, validly signed version passes the check. For a bundle, the guard is the operator's act: the bundle Sink may pin a statement digest, and a pinned host takes no other version. A script and an application document land as drafts, so taking an older one is a person's decision at publish. **A data-only arrangement is the exposed case, and its rollback is an accepted risk in format 1** (Decision 17): it loads from a source on a signature with no pinned digest, so a source can replay an older signed copy. |
 | A signer signs a newer version of the same name | Both statements verify. Which version the host loads is the consumer's decision, by name and digest, never the signature's. |
 
 ## Tokens
@@ -1280,7 +1288,7 @@ These are items to file once the decisions are made. None of them is code in thi
    **Recommendation:** keep `Denied`. The trust set is the host's grant to signers,
    ikigai-lisp already uses `Denied` for exactly this, and `Conflict` would tell a caller to
    read again and retry, which cannot help.
-4. **The arrangement's identity and signed shape. Decided by the owner, 2026-12-22 (A).**
+4. **The arrangement's identity and signed shape. Decided by the owner, 2026-12-22.**
    The case is decided by program or no program, never by written form. A data-only
    arrangement, in any of the four forms of the ui-config note, loads on a trusted signature
    through the statement (`ikigai-signed/1 arrangement`). An unsigned data-only one is
@@ -1368,7 +1376,7 @@ These are items to file once the decisions are made. None of them is code in thi
    checks until the file parses. **Recommendation:** (b). Under (a), one typo unloads every
    bundle and data-only arrangement on a live host. A broken file is not a decision to
    distrust anyone. A removal is a decision, and it arrives as a file that parses.
-17. **Rollback. Decided by the owner, 2026-12-22 (D).** Rollback of a **data-only arrangement**
+17. **Rollback. Decided by the owner, 2026-12-22.** Rollback of a **data-only arrangement**
    is accepted in format 1. Such an arrangement loads from a source on a trusted signature with
    no pinned digest, so a source that holds an older signed copy can serve it again, and the
    host accepts it. **The accepted risk, and why:** a data-only arrangement holds no program
@@ -1380,8 +1388,8 @@ These are items to file once the decisions are made. None of them is code in thi
    draft a person publishes. **The trigger** for bringing rollback into scope is the first
    host that accepts a data-only arrangement from a network source (`url:` or `git:`). Then
    the statement gains a `sequence` field, the host records the highest sequence it has
-   accepted for each signer and name, and a lower one is `Conflict`. The hub files that item
-   when the trigger is met; this document files nothing. **Rejected for format 1:** a
+   accepted for each signer and name, and a lower one is `Conflict`. When the trigger is met, a ledger item is filed
+   for it; this document files nothing. **Rejected for format 1:** a
    `sequence` field now, and an `expires` field.
 18. **The key is inline in the trust file.** Options: the key's PEM inside the entry; a key
    IRI, as `--code-signer` uses. **Recommendation:** inline, so the only way to change a
@@ -1413,8 +1421,7 @@ These are items to file once the decisions are made. None of them is code in thi
    files expand `~` everywhere. **Recommendation:** (a). The policy file is per host and per
    user, so `~` there is unambiguous at the moment it is read; the trust set is the shared
    record of trust, and an entry in it should mean the same directory whoever reads it.
-23. **A signer entry's ceiling for an application document. Decided by the owner, 2026-12-22
-   (C).** The ceiling is a term of the meet only for the kinds that load through a statement:
+23. **A signer entry's ceiling for an application document. Decided by the owner, 2026-12-22.** The ceiling is a term of the meet only for the kinds that load through a statement:
    bundles and scripts. For an application document, core's meet (declared, loader, host
    ceiling) stands unchanged, so signing never yields less authority than not signing, an
    unsigned draft a person publishes gets the same meet as a signed one, and removing a signer
@@ -1448,3 +1455,10 @@ These are items to file once the decisions are made. None of them is code in thi
    not core's. (b) is safe but needs core's loader to know the ui-config rule and refuse a
    valid core document; (c) lets a signed file that names a kernel topology and requests load
    without a person's publish, against "never lets something skip a draft state".
+25. **The names of the signer's key and of the bundle atom. Decided by the owner, 2026-12-22.**
+   The key is its own type, `urn:iki:trust:key:signer:{id}`, a view partitioned by the signer
+   id; the bundle atom is `urn:runtime:bundle:name:{name}`, under the `urn:runtime:bundle:` type
+   this repository already reserves and seals (`crates/ikigai-runtime/src/space.rs:46-50`).
+   **Rejected:** `urn:iki:trust:signer:id:{id}:key`, a `…:key` suffix on the signer atom, which
+   a final `{id}` would also capture; and `urn:iki:bundle:name:{name}`, a new top-level bundle
+   type beside the one already sealed.
