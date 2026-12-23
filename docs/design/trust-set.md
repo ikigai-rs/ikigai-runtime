@@ -416,6 +416,34 @@ component's own custom sections, and not from a file beside it. Decision 10 cove
 text statement that names the description by digest, rather than a signed graph of the
 description itself.
 
+**The exact grammar.** A parser accepts exactly this and refuses everything else as
+`InvalidArgument` on `statement`:
+
+- The whole statement is at most 8,192 bytes of UTF-8. A byte-order mark is refused. A
+  carriage return anywhere is refused. Every line ends with one line feed, including the
+  last, and there are no empty lines.
+- A line is `field`, one space, `value`. A value is 1 to 1,024 bytes, with no space, tab, or
+  control character (Unicode category Cc).
+- Fields come in this order, and each appears exactly as often as stated: the domain line;
+  `digest` once; `name` once; `publisher` once; `signer` once; `ceiling` zero to 64 times;
+  then, for a bundle only, `description` once. A field out of order, repeated when it may
+  not be, or belonging to another kind (`description` in a script or arrangement statement)
+  is refused.
+- `ceiling` values are in strictly ascending byte order. So a duplicate is refused, not
+  merged. A data-only arrangement's statement has no `ceiling` lines.
+- `name` follows the name grammar. `signer` is `sha256-` and 64 lowercase hex digits.
+  `digest` is `blake3:` (bundle) or `sha256:` (script, arrangement) and 64 lowercase hex
+  digits. `description` is `blake3:` and 64 lowercase hex digits.
+- Format 1 has no number fields: budgets live in the bundle description. Any later number
+  field is unsigned decimal, with no sign, no leading zero (except `0` itself) and no
+  separator, and at most 2^64 − 1.
+
+**Echoed text.** `name`, `source` and a parse error's text come from the sender, and some
+refusal sentences echo them before any signature has verified. Before echoing, the host
+removes every control character (Unicode categories Cc and Cf, which includes bidirectional
+overrides) and cuts the text to 128 characters, marking the cut with `…`. A parse error names
+the line by number and field, and never echoes more of the line than that bound.
+
 **The domain line.** The first line is the domain string for the kind, so it is part of the
 signed bytes. The three domain strings are:
 
@@ -731,6 +759,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
 | A signed statement is replayed | Nothing changes. A signature carries no nonce or expiry (ikigai-lisp `src/lib.rs:816-819`), so presenting it again only proves authorship again. Acceptance depends on the host's trust set at the time, and authority on the meet above. |
+| A source serves an older, validly signed version (rollback) | It is accepted. A statement has no sequence and no expiry, so an older vulnerable version with a valid signature passes the check. **Out of scope for format 1.** The guard today is the operator's act: a bundle Sink may pin a statement digest (see [What a signature never does](#what-a-signature-never-does)), and a pinned host takes no other version. It comes into scope (Decision 19) when hosts take updates they did not pin. Then the statement gains a `sequence` field, the host records the highest sequence accepted for each signer and name, and a lower one is `Conflict`. |
 | A signer signs a newer version of the same name | Both statements verify. Which version the host loads is the consumer's decision, by name and digest, never the signature's. |
 
 ## Tokens
@@ -959,6 +988,10 @@ These are items to file once the decisions are made. None of them is code in thi
    checks until the file parses. **Recommendation:** (b). Under (a), one typo unloads every
    bundle and data-only arrangement on a live host. A broken file is not a decision to
    distrust anyone. A removal is a decision, and it arrives as a file that parses.
+19. **Rollback.** Options: (a) out of scope for format 1, with the operator's pinned statement
+   digest as the guard; (b) a `sequence` field per signer and name, with the host remembering
+   the highest it has accepted; (c) an `expires` field. **Recommendation:** (a) now, and (b)
+   in format 2 if a host has to take updates it did not pin.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
