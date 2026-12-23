@@ -633,6 +633,16 @@ These rules come from the existing decisions and hold for all three kinds.
   authority on this host publishes it. For a script, that publish is ikigai-script's own Sink
   with `state=published` (ikigai-script `src/endpoints.rs:728-744`). The person must be an
   identity, not an anonymous or unstamped capability (ikigai-script `src/authority.rs:369`).
+- **A signature never makes a bundle run on its own.** A signed bundle runs only because an
+  operator declared it. That act is a Sink of the bundle atom `urn:iki:bundle:name:{name}`
+  (name grammar as for the check's `name`). The Sink names the source to fetch from and may
+  pin a statement digest. It requires `urn:cap:bundle:install`, a capability proposed here
+  that is the operator's and, like `urn:cap:trust:write`, is never in any signed work's
+  authority. The host then checks the package as a `bundle`, under that name, before it
+  compiles anything. A host never loads a bundle because a trusted signer put it at a
+  trusted source. No directory is scanned, and no source is followed for bundles the
+  operator did not name. The signature answers "who wrote this". The operator's Sink answers
+  "run this here" (Decision 17).
 - **A signature never grants anything.** The statement's ceiling is a declaration, not a
   grant. Authority on this host is the least of:
   1. what the work declares (the statement's `ceiling`);
@@ -795,7 +805,8 @@ These are items to file once the decisions are made. None of them is code in thi
 5. Define the bundle's statement and its description file: the `bundle` domain line, the
    `blake3:` artifact digest, and the `description` digest over a file that holds the world,
    WIT version, ceiling, budgets, import bindings, verbs, purity and publisher.
-6. Make the loader check a bundle before `load_artifact`, and refuse to compile anything that
+6. Add the bundle atom `urn:iki:bundle:name:{name}` and `urn:cap:bundle:install`. Make the
+   loader check a declared bundle before `load_artifact`, and refuse to compile anything that
    fails.
 7. Add the signer's ceiling and the bundle's ceiling as terms of the grant meet, and the
    bundle's budgets to the `Limits` meet (test 10).
@@ -913,6 +924,11 @@ These are items to file once the decisions are made. None of them is code in thi
    re-encoding that includes the algorithm and both halves of a hybrid key. The publisher is
    the operator's word, because a key cannot be trusted to name itself, and a key IRI can be
    repointed by whoever can write it (ikigai-lisp `src/lib.rs:823-825`).
+17. **Which act makes a signed bundle run.** Options: (a) an operator's Sink of
+   `urn:iki:bundle:name:{name}`, which names the bundle and its source; (b) any bundle a
+   trusted signer places at a trusted source. **Recommendation:** (a). A signature proves
+   authorship and never publishes a program. Under (b), a signer could make code run on every
+   host that trusts it just by publishing.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
