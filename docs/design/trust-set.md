@@ -26,9 +26,10 @@ with this document is one test that pins a fact the design relies on (see
 18. [Decisions for Brian](#decisions-for-brian)
 
 Line references to other crates are to the versions this repository's lock resolves or the
-newest version published to crates.io on 2026-12-22. They are read from the crates.io sources:
+newest version published to crates.io on 2026-12-22, checked again against crates.io on that
+date. Core's design notes are read from ikigai-core's main branch at commit `2c6cf19`. They are read from the crates.io sources:
 ikigai-sign 0.7.1, ikigai-script 0.7.0, ikigai-secret 0.6.0, ikigai-core 0.5.18,
-ikigai-embedded 0.7.0, ikigai-lisp 0.7.0, ikigai-layers 0.14.1 and ikigai-ui 0.7.0. Paths without
+ikigai-embedded 0.8.1, ikigai-lisp 0.7.0, ikigai-layers 0.14.1 and ikigai-ui 0.7.0. Paths without
 a crate name are in this repository.
 
 ## The problem
@@ -93,9 +94,9 @@ These are the facts the design builds on. Each one was read from the file named.
 - **The signature graph has no timestamp, nonce or audience.** A signed thing replays. That
   is stated for ikigai-lisp's signed programs at ikigai-lisp `src/lib.rs:816-819`.
 - **A code-signing trust set already ships.** ikigai-embedded's `--code-signer` flag
-  (repeatable) sets a list of public-key IRIs (ikigai-embedded `src/lib.rs:2186-2200`,
-  `:2247`). The keys are served as `urn:codekey:{file}` from `<config home>/code-signers`
-  (`:2149-2176`, `:2275-2290`, `:2288-2296`). ikigai-lisp's `run_signed(trusted)` refuses a key
+  (repeatable) sets a list of public-key IRIs (ikigai-embedded `src/lib.rs:2193-2200`,
+  `:2248-2258`). The keys are served as `urn:codekey:{file}` from `<config home>/code-signers`
+  (`:2153-2180`, `:2261-2289`). ikigai-lisp's `run_signed(trusted)` refuses a key
   that is not in the list with `Denied` "key `{key}` is not in this host's code-signing trust
   set" (ikigai-lisp `src/lib.rs:835`, `:869-872`). It anchors trust on the key's IRI, so
   "whoever can write that resource can swap the key" (`:823-825`).
@@ -168,7 +169,7 @@ These are the facts the design builds on. Each one was read from the file named.
   - `git:` followed by a repository URL.
 
   A signer is trusted for a set of sources. The source is never part of what is signed: the
-  same work may be mirrored anywhere (Decision 14). The source limits where this host will
+  same work may be mirrored anywhere (Decision 12). The source limits where this host will
   take a given signer's word. How a source matches is defined exactly under
   [Source matching](#source-matching).
 
@@ -290,7 +291,7 @@ resource can swap the key" (ikigai-lisp `src/lib.rs:823-825`). Putting the key i
 itself means the only way to change a trusted key is to change the trust set. The host serves
 each key as `urn:iki:trust:signer:id:{id}:key`, a `urn:` IRI that ikigai-sign accepts
 (ikigai-sign `src/lib.rs:1960`), in the same way ikigai-embedded serves `urn:codekey:{file}`
-openly (ikigai-embedded `src/lib.rs:2155-2176`).
+openly (ikigai-embedded `src/lib.rs:2159-2180`).
 
 **A host with no trust set accepts nothing on a signature alone.** If the file does not exist,
 the trust set is empty. Every check refuses as `Denied`, and the host logs this sentence:
@@ -315,7 +316,7 @@ already loaded only. That work is not rechecked and not unloaded. Every new chec
 and the host logs one line on each refused check until the file parses again. A file that
 parses is the new set, and then the recheck under Decision 5 runs. Removing a signer is
 therefore never done by breaking the file: a removal takes effect only from a file that
-parses (Decision 18).
+parses (Decision 16).
 
 ## Adding, rotating and removing a signer
 
@@ -359,7 +360,7 @@ person published stays published.
   It also does not narrow on its own: a person reviewed the work and published it under that
   term, and that act stands. To stop the work, the operator retires it. The removal reports
   every published item the signer vouched for, so the operator can decide item by item
-  (Decision 13).
+  (Decision 11).
 - **Rotation does not disturb anything.** The old entry is still present until it is
   removed, so nothing it signed is rechecked into a refusal until then.
 
@@ -621,9 +622,13 @@ goes to the host's log, which an operator reads.
 
    The host mounts `ikigai_sign::space()` (ikigai-sign `src/lib.rs:1661`) and its own trust
    space in the kernel the check runs in, as ikigai-embedded does for `urn:lisp:run`
-   (ikigai-embedded `src/lib.rs:2155-2176`). The comparison is on `valid:`, with the colon,
-   as in ikigai-layers. An `Err` from `urn:sign:verify` (a graph with two signature nodes, an
-   unreadable key) is passed on as `InvalidArgument` on `sig`. Decision 6 is about replacing
+   (ikigai-embedded `src/lib.rs:2159-2180`). The comparison is on `valid:`, with the colon,
+   as in ikigai-layers. ikigai-sign answers `Err` only for "a graph or key too malformed to turn
+   into a verification" (ikigai-sign `src/lib.rs:991-995`). The two causes are kept apart. An
+   `Err` about the signature graph (it does not parse, or has two signature nodes) is the
+   sender's fault and becomes `InvalidArgument` on `sig`. An `Err` about the key, and any
+   failure to resolve the key, is the host's own trust entry at fault, not `sig`. It passes
+   through with its own class, and the host logs it. Decision 6 is about replacing
    the prefix comparison with a typed verdict. A verdict that is not `valid:` is refused with
    the not-accepted sentence.
 6. **Is the signer trusted for this kind and this source, and does the publisher match?** These
@@ -695,7 +700,7 @@ These rules come from the existing decisions and hold for all three kinds.
   compiles anything. A host never loads a bundle because a trusted signer put it at a
   trusted source. No directory is scanned, and no source is followed for bundles the
   operator did not name. The signature answers "who wrote this". The operator's Sink answers
-  "run this here" (Decision 17).
+  "run this here" (Decision 15).
 - **A signature never grants anything.** The statement's ceiling is a declaration, not a
   grant. Authority on this host is the least of:
   1. what the work declares (the statement's `ceiling`);
@@ -745,9 +750,11 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
   trust set changes and at no other time.
 - **The check's answer** is cacheable under the trust set's thread, keyed by kind, statement,
   signature, source and digest. Removing a signer cuts the thread, and the next check refuses.
-- **Refusals** are cacheable under the same thread, except the no-trust-set refusal, which
-  depends on a file appearing. The host watches the config home for the file, or does not
-  cache that refusal.
+- **Refusals are not cached.** Core never caches a result built on `Denied`, because "a grant
+  change has no thread" (ikigai-core `crates/ikigai-core/src/endpoint.rs:736-737`, `:743`).
+  It caches another failure only when the endpoint answered it with a stated expiry, and
+  otherwise never (`:624-632`, `:744-746`). The check states no expiry, so none of its
+  refusals is cached.
 
 ## Failure modes
 
@@ -759,7 +766,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
 | A signed statement is replayed | Nothing changes. A signature carries no nonce or expiry (ikigai-lisp `src/lib.rs:816-819`), so presenting it again only proves authorship again. Acceptance depends on the host's trust set at the time, and authority on the meet above. |
-| A source serves an older, validly signed version (rollback) | It is accepted. A statement has no sequence and no expiry, so an older vulnerable version with a valid signature passes the check. **Out of scope for format 1.** The guard today is the operator's act: a bundle Sink may pin a statement digest (see [What a signature never does](#what-a-signature-never-does)), and a pinned host takes no other version. It comes into scope (Decision 19) when hosts take updates they did not pin. Then the statement gains a `sequence` field, the host records the highest sequence accepted for each signer and name, and a lower one is `Conflict`. |
+| A source serves an older, validly signed version (rollback) | It is accepted. A statement has no sequence and no expiry, so an older vulnerable version with a valid signature passes the check. **Out of scope for format 1.** The guard today is the operator's act: a bundle Sink may pin a statement digest (see [What a signature never does](#what-a-signature-never-does)), and a pinned host takes no other version. It comes into scope (Decision 17) when hosts take updates they did not pin. Then the statement gains a `sequence` field, the host records the highest sequence accepted for each signer and name, and a lower one is `Conflict`. |
 | A signer signs a newer version of the same name | Both statements verify. Which version the host loads is the consumer's decision, by name and digest, never the signature's. |
 
 ## Tokens
@@ -829,7 +836,7 @@ Nothing this repository has published changes. Bundles and signing are not built
 Two things published elsewhere are affected:
 
 - **ikigai-embedded's code-signing trust set** (`--code-signer`, `--code-signers-dir` and
-  `<config home>/code-signers`; ikigai-embedded `src/lib.rs:2149-2200`, `:2247-2290`) and
+  `<config home>/code-signers`; ikigai-embedded `src/lib.rs:2153-2200`, `:2248-2289`) and
   **ikigai-lisp's `run_signed`** (ikigai-lisp `src/lib.rs:835`). They keep working unchanged.
   Signed Lisp programs are a fourth kind this item does not cover, and their signature is over
   the raw program with no domain line, so they cannot simply join the trust set. Decision 7
@@ -948,6 +955,9 @@ These are items to file once the decisions are made. None of them is code in thi
    holds valid signatures from those keys. It cannot be listed without
    `urn:cap:trust:read`, which the set, its views and the key view all require. If that
    residue is too much, the check requires `urn:cap:trust:check`, and each consumer holds it.
+9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
+   defaults to empty, so trusting a publisher's authorship never also hands its work authority.
+   The operator widens it scope by scope, in the same file, where the trust decision is made.
 10. **A text statement rather than a signed graph of the bundle description.** Options:
    (a) a short text statement that names the description file by its digest over exact bytes,
    as here; (b) sign a canonical graph of the bundle description itself, the way core signs an
@@ -957,41 +967,47 @@ These are items to file once the decisions are made. None of them is code in thi
    parses it, so a malformed description is never read before it has been vouched for. Choose
    (b) if bundle descriptions become RDF graphs that other tools query. Then a bundle follows
    core's application-document pattern, and its statement is retired.
-13. **What a removed or narrowed signer's ceiling term becomes for work that stays
+11. **What a removed or narrowed signer's ceiling term becomes for work that stays
    published.** Options: (a) it stays what it was when the work was accepted, as a snapshot;
    (b) it becomes empty, and the work stops. Either never widens. **Recommendation:** (a).
    The publish was a person's act after review, and the snapshot matches how ikigai-script
    already treats the publisher's holdings. Option (b) would let a routine rotation or a
    narrowing silently break published work across the host. A removal that answers a leaked
    key is followed by retiring what the key vouched for, and the removal report lists it.
-14. **The source is outside the signature.** Options: (a) the statement does not sign where
+12. **The source is outside the signature.** Options: (a) the statement does not sign where
    it may be fetched from, and the trust set limits sources per signer; (b) the statement
    signs its sources. **Recommendation:** (a). Mirroring must not need a new signature, and
    the operator, not the publisher, decides where this host fetches from.
-15. **Source matching.** Options: string prefixes; normalized forms with a segment boundary,
+13. **Source matching.** Options: string prefixes; normalized forms with a segment boundary,
    and equality for `git:` repositories. **Recommendation:** the second, as defined under
    [Source matching](#source-matching). A raw prefix lets `…/ui-configs-evil` pass for
    `…/ui-configs`.
-16. **The signer's identity.** Options: (a) a fingerprint of the key, with a publisher name the
+14. **The signer's identity.** Options: (a) a fingerprint of the key, with a publisher name the
    operator assigns in the entry; (b) the publisher's own claimed name; (c) a key IRI, as
    `--code-signer` uses. **Recommendation:** (a). The fingerprint is over a canonical
    re-encoding that includes the algorithm and both halves of a hybrid key. The publisher is
    the operator's word, because a key cannot be trusted to name itself, and a key IRI can be
    repointed by whoever can write it (ikigai-lisp `src/lib.rs:823-825`).
-17. **Which act makes a signed bundle run.** Options: (a) an operator's Sink of
+15. **Which act makes a signed bundle run.** Options: (a) an operator's Sink of
    `urn:iki:bundle:name:{name}`, which names the bundle and its source; (b) any bundle a
    trusted signer places at a trusted source. **Recommendation:** (a). A signature proves
    authorship and never publishes a program. Under (b), a signer could make code run on every
    host that trusts it just by publishing.
-18. **A trust file that stops parsing.** Options: (a) treat it as no trust set and unload
+16. **A trust file that stops parsing.** Options: (a) treat it as no trust set and unload
    everything signed-only at once; (b) keep the last good set for loaded work and refuse new
    checks until the file parses. **Recommendation:** (b). Under (a), one typo unloads every
    bundle and data-only arrangement on a live host. A broken file is not a decision to
    distrust anyone. A removal is a decision, and it arrives as a file that parses.
-19. **Rollback.** Options: (a) out of scope for format 1, with the operator's pinned statement
+17. **Rollback.** Options: (a) out of scope for format 1, with the operator's pinned statement
    digest as the guard; (b) a `sequence` field per signer and name, with the host remembering
    the highest it has accepted; (c) an `expires` field. **Recommendation:** (a) now, and (b)
    in format 2 if a host has to take updates it did not pin.
-9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
-   defaults to empty, so trusting a publisher's authorship never also hands its work authority.
-   The operator widens it scope by scope, in the same file, where the trust decision is made.
+18. **The key is inline in the trust file.** Options: the key's PEM inside the entry; a key
+   IRI, as `--code-signer` uses. **Recommendation:** inline, so the only way to change a
+   trusted key is to change the trust set (ikigai-lisp `src/lib.rs:823-825`).
+19. **The check's answer is cached.** **Recommendation:** cache an accepted answer under the
+   `urn:iki:trust:signer` thread, keyed by every argument, and cache no refusal (see
+   [Caching](#caching)).
+20. **Hand edits to the file are allowed and watched.** **Recommendation:** yes. The host
+   watches the file, rereads it on change, and cuts the thread. A broken edit falls under
+   Decision 16.
