@@ -953,7 +953,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
 | A signed statement is replayed | Nothing changes. A signature carries no nonce or expiry (ikigai-lisp `src/lib.rs:816-819`), so presenting it again only proves authorship again. Acceptance depends on the host's trust set at the time, and authority on the meet above. |
-| A source serves an older, validly signed version (rollback) | It is accepted. A statement has no sequence and no expiry, so an older vulnerable version with a valid signature passes the check. **Out of scope for format 1.** The guard today is the operator's act: a bundle Sink may pin a statement digest (see [What a signature never does](#what-a-signature-never-does)), and a pinned host takes no other version. It comes into scope (Decision 17) when hosts take updates they did not pin. Then the statement gains a `sequence` field, the host records the highest sequence accepted for each signer and name, and a lower one is `Conflict`. |
+| A source serves an older, validly signed version (rollback) | A statement has no sequence and no expiry, so an older, validly signed version passes the check. For a bundle, the guard is the operator's act: the bundle Sink may pin a statement digest, and a pinned host takes no other version. A script and an application document land as drafts, so taking an older one is a person's decision at publish. **A data-only arrangement is the exposed case, and its rollback is an accepted risk in format 1** (Decision 17, the owner's decision D): it loads from a source on a signature with no pinned digest, so a source can replay an older signed copy. |
 | A signer signs a newer version of the same name | Both statements verify. Which version the host loads is the consumer's decision, by name and digest, never the signature's. |
 
 ## Tokens
@@ -1194,10 +1194,21 @@ These are items to file once the decisions are made. None of them is code in thi
    checks until the file parses. **Recommendation:** (b). Under (a), one typo unloads every
    bundle and data-only arrangement on a live host. A broken file is not a decision to
    distrust anyone. A removal is a decision, and it arrives as a file that parses.
-17. **Rollback.** Options: (a) out of scope for format 1, with the operator's pinned statement
-   digest as the guard; (b) a `sequence` field per signer and name, with the host remembering
-   the highest it has accepted; (c) an `expires` field. **Recommendation:** (a) now, and (b)
-   in format 2 if a host has to take updates it did not pin.
+17. **Rollback. Decided by the owner, 2026-12-22 (D).** Rollback of a **data-only arrangement**
+   is accepted in format 1. Such an arrangement loads from a source on a trusted signature with
+   no pinned digest, so a source that holds an older signed copy can serve it again, and the
+   host accepts it. **The accepted risk, and why:** a data-only arrangement holds no program
+   and no authority (its statement's `ceiling` is empty, and every element is composed under
+   the viewer's capability, ui-config note, section 2), so an older copy can change what is
+   shown and how it is arranged, never what anything may do; and in format 1 every host that
+   accepts one reads it from a source its operator chose. Bundles are guarded by a pinned
+   statement digest in the operator's Sink, and scripts and application documents by the
+   draft a person publishes. **The trigger** for bringing rollback into scope is the first
+   host that accepts a data-only arrangement from a network source (`url:` or `git:`). Then
+   the statement gains a `sequence` field, the host records the highest sequence it has
+   accepted for each signer and name, and a lower one is `Conflict`. The hub files that item
+   when the trigger is met; this document files nothing. **Rejected for format 1:** a
+   `sequence` field now, and an `expires` field.
 18. **The key is inline in the trust file.** Options: the key's PEM inside the entry; a key
    IRI, as `--code-signer` uses. **Recommendation:** inline, so the only way to change a
    trusted key is to change the trust set (ikigai-lisp `src/lib.rs:823-825`).
