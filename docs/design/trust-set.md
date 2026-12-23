@@ -280,6 +280,15 @@ person published stays published.
   published them. That publish was the person's act, so it stands. The host records which
   signer vouched for the draft, so an operator can find everything a removed signer once
   vouched for.
+- **The signer's ceiling term of work that stays published.** That work's authority includes
+  the signer entry's `ceiling` as one term of the meet. When the work is accepted (a person
+  publishes it), the host **snapshots** that term, as ikigai-script snapshots what the
+  publisher held at publish (`grant_at_publish`, ikigai-script `src/authority.rs:552`). After
+  that, removing, narrowing or widening the entry never changes it. So the term never widens.
+  It also does not narrow on its own: a person reviewed the work and published it under that
+  term, and that act stands. To stop the work, the operator retires it. The removal reports
+  every published item the signer vouched for, so the operator can decide item by item
+  (Decision 13).
 - **Rotation does not disturb anything.** The old entry is still present until it is
   removed, so nothing it signed is rechecked into a refusal until then.
 
@@ -835,6 +844,13 @@ These are items to file once the decisions are made. None of them is code in thi
    parses it, so a malformed description is never read before it has been vouched for. Choose
    (b) if bundle descriptions become RDF graphs that other tools query. Then a bundle follows
    core's application-document pattern, and its statement is retired.
+13. **What a removed or narrowed signer's ceiling term becomes for work that stays
+   published.** Options: (a) it stays what it was when the work was accepted, as a snapshot;
+   (b) it becomes empty, and the work stops. Either never widens. **Recommendation:** (a).
+   The publish was a person's act after review, and the snapshot matches how ikigai-script
+   already treats the publisher's holdings. Option (b) would let a routine rotation or a
+   narrowing silently break published work across the host. A removal that answers a leaked
+   key is followed by retiring what the key vouched for, and the removal report lists it.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
