@@ -593,7 +593,8 @@ same sentence, the **not-accepted** sentence, which names only the signer id the
 presented. The full reason (no trust set, unknown signer, a signature that does not verify)
 goes to the host's log, which an operator reads.
 
-1. **Is a signature present?** A missing or empty `sig` is a refusal.
+1. **Is a signature present and usable as text?** A missing or empty `sig` is a refusal. A
+   `sig` over 16,384 bytes or not valid UTF-8 is `InvalidArgument` on `sig` (see step 5).
 2. **Parse the statement.** If it is malformed, refuse as `InvalidArgument` on `statement`.
 3. **Is the domain line for this kind?** If the first line is another kind's domain string,
    refuse with the other-kind sentence.
@@ -613,24 +614,49 @@ goes to the host's log, which an operator reads.
    .with_arg("in", ArgRef::Inline(statement_bytes))
    .with_arg("sig", ArgRef::Inline(sig_graph_bytes))
    .with_arg("key", ArgRef::Inline(format!("urn:iki:trust:signer:id:{id}:key").into_bytes()));
-   let answer = inv.issue(verify).await?; // an Err is a malformed graph or key
-   let verdict = String::from_utf8_lossy(&answer.bytes);
-   if !verdict.starts_with("valid:") {
-       // refuse: the signature does not verify
+   // Any Err, like any verdict that is not `valid:`, is the not-accepted sentence.
+   let accepted = match inv.issue(verify).await {
+       Ok(answer) => answer.bytes.starts_with(b"valid:"),
+       Err(_cause) => false, // logged, never returned to the caller
+   };
+   if !accepted {
+       // refuse: Denied, the not-accepted sentence
    }
    ```
 
    The host mounts `ikigai_sign::space()` (ikigai-sign `src/lib.rs:1661`) and its own trust
    space in the kernel the check runs in, as ikigai-embedded does for `urn:lisp:run`
    (ikigai-embedded `src/lib.rs:2159-2180`). The comparison is on `valid:`, with the colon,
-   as in ikigai-layers. ikigai-sign answers `Err` only for "a graph or key too malformed to turn
-   into a verification" (ikigai-sign `src/lib.rs:991-995`). The two causes are kept apart. An
-   `Err` about the signature graph (it does not parse, or has two signature nodes) is the
-   sender's fault and becomes `InvalidArgument` on `sig`. An `Err` about the key, and any
-   failure to resolve the key, is the host's own trust entry at fault, not `sig`. It passes
-   through with its own class, and the host logs it. Decision 6 is about replacing
-   the prefix comparison with a typed verdict. A verdict that is not `valid:` is refused with
-   the not-accepted sentence.
+   as in ikigai-layers. Decision 6 is about replacing the prefix comparison with a typed
+   verdict.
+
+   **Every outcome of steps 4 and 5 that is not a `valid:` verdict is the one not-accepted
+   sentence.** That includes every `Err`. ikigai-sign parses the key against the graph's
+   `sig:algorithm` and decodes `sig:value` only after that (ikigai-sign `src/lib.rs:1019-1028`,
+   `:1075-1086`), and it reports a graph error and a key error alike as
+   `CoreError::Endpoint(String)` (`:1797-1803`). So if the check mapped those errors to their
+   own classes, a junk `sig:value` or a wrong `sig:algorithm` would answer differently for a
+   known signer id (a key parsed, then an error about `sig`) than for an unknown one (the
+   decoy), and the class would tell a caller with no valid signature whether an id is in the
+   trust set. The rule is therefore: once the trust set has been consulted, a verdict that is
+   not `valid:`, an `Err` of any kind from `urn:sign:verify`, an unresolvable key, and an
+   absent id all give the caller `Denied` with the not-accepted sentence, and nothing else.
+   The cause (the verdict text, the error text, which entry) goes to the host's log only. A
+   key that cannot be used is the host's own fault, and it is caught earlier, when the file
+   is loaded (see [Failure modes](#failure-modes)).
+
+   **The decoy answers the same way for every `sig:algorithm`.** The decoy is a fixed
+   Ed25519 key the host generates once and never trusts. Against a graph that names Ed25519
+   it gives an `invalid:` verdict; against any other algorithm ikigai-sign answers an `Err`
+   or an unsupported-algorithm verdict. Under the rule above every one of those is the
+   not-accepted sentence, so for every `sig:algorithm` an unknown id answers exactly as a
+   known id whose signature does not verify.
+
+   **The only refusal on `sig` comes before step 4.** Step 1 also checks the `sig` argument
+   without reading it as a signature: it must be at most 16,384 bytes and valid UTF-8 (a
+   Turtle document is UTF-8). That check runs before the trust set is consulted and never
+   touches a key, so it answers the same for every signer id. A `sig` that fails it is
+   `InvalidArgument` on `sig`. Nothing after step 3 is ever `InvalidArgument` on `sig`.
 6. **Is the signer trusted for this kind and this source, and does the publisher match?** These
    checks run only after the signature verifies. A refusal here may say which check failed
    (kind, source or publisher), but it never lists the kinds, sources or publisher the host
@@ -657,8 +683,9 @@ bundle, a script, an arrangement.
 
 | Condition | Class | Sentence |
 |---|---|---|
-| Before verification: no trust set, an unknown signer, or a signature that does not verify (one sentence for all three) | `Denied` | This host does not accept work signed by {presented signer id}. |
+| Steps 4 and 5, any outcome that is not a `valid:` verdict: no trust set, an unknown signer, a verdict that is not `valid:`, any `Err` from `urn:sign:verify` (graph or key), an unresolvable key (one sentence for all) | `Denied` | This host does not accept work signed by {presented signer id}. |
 | Missing signature | `Denied` | {name} has no signature, so it cannot be accepted on a signature. |
+| A signature over 16,384 bytes or not UTF-8 (step 1, before the trust set is consulted) | `InvalidArgument` (`sig`) | The signature for {name} is too large or is not text, so it cannot be checked. |
 | Malformed statement | `InvalidArgument` (`statement`) | The statement for {name} is not a valid signed statement: {what is wrong, naming the line}. |
 | A signature for another kind | `InvalidArgument` (`statement`) | {name} was signed as {other kind}, not as {kind}, so it cannot be accepted as {kind}. |
 | After verification: signer not trusted for this kind | `Denied` | {signer id} is not trusted here for this kind of work, so {name} is refused. |
@@ -762,7 +789,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 |---|---|
 | The trust set file is missing | The trust set is empty. Everything signed-only is refused with the no-trust-set sentence. |
 | The file does not parse, has an unknown `format`, has two entries with one id, an id that does not match its key, or an unreadable key | The whole file is refused, and the host behaves as if it had no trust set, with a refusal naming the file and the first problem. A partly read trust set could trust a signer for less, or more, than the operator wrote. |
-| `urn:sign:verify` is not mounted | The kernel answers `Unresolved` for the verify request. The check passes that on, and nothing is accepted. A host that configures a trust set must mount `ikigai_sign::space()`. |
+| `urn:sign:verify` is not mounted | The kernel answers `Unresolved` for the verify request. Like every `Err` after the trust set is consulted, the caller sees only the not-accepted sentence, and the host logs the cause. Nothing is accepted. A host that configures a trust set must mount `ikigai_sign::space()`. |
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
 | A signed statement is replayed | Nothing changes. A signature carries no nonce or expiry (ikigai-lisp `src/lib.rs:816-819`), so presenting it again only proves authorship again. Acceptance depends on the host's trust set at the time, and authority on the meet above. |
