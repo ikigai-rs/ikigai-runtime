@@ -155,9 +155,43 @@ These are the facts the design builds on. Each one was read from the file named.
   - `url:` followed by an `https:` URL prefix;
   - `git:` followed by a repository URL.
 
-  A signer is trusted for a set of source prefixes. The source is never part of what is
-  signed: the same work may be mirrored anywhere. The source limits where this host will
-  take a given signer's word.
+  A signer is trusted for a set of sources. The source is never part of what is signed: the
+  same work may be mirrored anywhere (Decision 14). The source limits where this host will
+  take a given signer's word. How a source matches is defined exactly under
+  [Source matching](#source-matching).
+
+### Source matching
+
+Both sides are normalized first: each source in the trust set when the file is loaded, and
+the source the consumer passes on each check. Then they are compared byte for byte, with a
+segment boundary.
+
+- **`url:`.** The URL must be `https:`. Anything else is refused, in the file and on a check.
+  The scheme and host are lowercased, and the host is converted to its ASCII (IDNA) form. The
+  default port 443 is removed. A URL with userinfo (`user@` or `user:pass@`) is refused. A
+  trust-set entry may not carry a query or fragment, and a checked URL's query and fragment
+  are not compared. In the path, percent-encoded unreserved characters are decoded,
+  percent-encoding hex is uppercased, and dot segments are removed (RFC 3986, sections 6.2.2
+  and 5.2.4). A path that contains `%2F`, `%5C` or a `..` segment after decoding is refused.
+  Path case is kept: paths compare case-sensitively.
+- **`dir:`.** An absolute path. An entry with a `.` or `..` segment, a doubled `/` or a
+  trailing `/` is refused when the file is loaded. A checked directory is resolved with the
+  platform's canonical path (symbolic links followed) before it is compared, so
+  `/srv/arrangements/../x` is compared as `/srv/x`.
+- **The segment boundary.** An entry matches a source when the normalized source equals the
+  entry, or when it starts with the entry followed by `/`. So `url:https://example.org` does
+  not match `https://example.org.evil.example/`, and `dir:/srv/arrangements` does not match
+  `/srv/arrangements-staging`.
+- **Redirects.** The consumer passes the URL the bytes finally came from, never the one it
+  asked for. Every hop must be `https:`. A redirect to a URL outside the signer's sources is
+  refused like any other source.
+- **`git:`.** A `git:` source binds a repository, and may also bind a ref. The form is
+  `git:{https repository URL}` or `git:{https repository URL}#{full ref name}`, such as
+  `#refs/heads/main`. The repository URL is normalized as a `url:` is, with one trailing
+  `.git` removed. It is compared by **equality**, never as a prefix, so
+  `git:https://github.com/acme/ui-configs` does not match `…/ui-configs-evil`. An entry with
+  no ref accepts any ref of that repository. An entry with a ref accepts only that ref. The
+  consumer passes the repository URL and the full ref it fetched.
 - **Statement.** The signed shape: a short text document that names the content by digest,
   the publisher, the signer and the declared ceiling, under a domain line for its kind. It
   is described [below](#the-signed-shape).
@@ -686,7 +720,9 @@ Tests the implementation would need, with names in this repository's style:
    verification.
 4. `an_unknown_signer_is_refused_before_any_verify`: the verify endpoint is replaced with a
    counter, and the count stays at zero.
-5. `a_signer_is_trusted_only_for_its_kinds_and_sources`: a table of kind and source pairs.
+5. `a_signer_is_trusted_only_for_its_kinds_and_sources`: a table of kind and source pairs,
+   including `…/ui-configs-evil`, `https://example.org.evil.example/`,
+   `/srv/arrangements-staging`, `/srv/arrangements/../x`, userinfo, a redirect and a ref.
 6. `the_publisher_must_be_the_signers`.
 7. `an_invalid_verdict_is_refused_though_verify_answered_ok`: a tampered signature gets
    `Ok("invalid: …")` from `urn:sign:verify`, and the check refuses it. This pins the trap
@@ -851,6 +887,14 @@ These are items to file once the decisions are made. None of them is code in thi
    already treats the publisher's holdings. Option (b) would let a routine rotation or a
    narrowing silently break published work across the host. A removal that answers a leaked
    key is followed by retiring what the key vouched for, and the removal report lists it.
+14. **The source is outside the signature.** Options: (a) the statement does not sign where
+   it may be fetched from, and the trust set limits sources per signer; (b) the statement
+   signs its sources. **Recommendation:** (a). Mirroring must not need a new signature, and
+   the operator, not the publisher, decides where this host fetches from.
+15. **Source matching.** Options: string prefixes; normalized forms with a segment boundary,
+   and equality for `git:` repositories. **Recommendation:** the second, as defined under
+   [Source matching](#source-matching). A raw prefix lets `…/ui-configs-evil` pass for
+   `…/ui-configs`.
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
