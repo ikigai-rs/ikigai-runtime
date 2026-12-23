@@ -230,7 +230,7 @@ each key as `urn:iki:trust:signer:id:{id}:key`, a `urn:` IRI that ikigai-sign ac
 openly (ikigai-embedded `src/lib.rs:2155-2176`).
 
 **A host with no trust set accepts nothing on a signature alone.** If the file does not exist,
-the trust set is empty. Every check refuses as `Denied` with this sentence:
+the trust set is empty. Every check refuses as `Denied`, and the host logs this sentence:
 
 > This host trusts no signers, so it accepts nothing on a signature alone. There is no trust
 > set at {path}. Add a signer to accept signed work.
@@ -240,7 +240,9 @@ would load only because it is signed. It does not affect work a person on this h
 directly, such as a script published with a Sink on `urn:script:{name}`. That work never needed
 a signature.
 
-A trust set file that exists but cannot be read or parsed is treated the same way as no file,
+A caller never sees this sentence. It sees only the not-accepted sentence (see
+[Refusals](#refusals-and-their-sentences)), and the host writes this one to its log, where the
+operator reads it. A trust set file that exists but cannot be read or parsed is treated the same way as no file,
 fail closed, and the refusal names the file and the reason (see
 [Failure modes](#failure-modes)). The host never accepts part of a broken file.
 
@@ -474,16 +476,23 @@ name (ikigai-core `docs/design/application-document.md`, section 4). A `name` ar
 that does not match it is `InvalidArgument` on `name`. It runs these steps in order and stops at the
 first refusal.
 
-1. **Is there a trust set?** If not, refuse with the no-trust-set sentence.
-2. **Is a signature present?** A missing or empty `sig` is a refusal.
-3. **Parse the statement.** If it is malformed, refuse as `InvalidArgument` on `statement`.
-4. **Is the domain line for this kind?** If the first line is another kind's domain string,
+The steps are split at the signature. Before a signature verifies, the caller is
+unauthenticated: anyone can call the check with a junk signature. So before that point the
+check tells the caller nothing about what the host trusts. Steps 1 to 3 look only at the
+caller's own input. Steps 4 and 5 consult the trust set, and every refusal they give is the
+same sentence, the **not-accepted** sentence, which names only the signer id the caller
+presented. The full reason (no trust set, unknown signer, a signature that does not verify)
+goes to the host's log, which an operator reads.
+
+1. **Is a signature present?** A missing or empty `sig` is a refusal.
+2. **Parse the statement.** If it is malformed, refuse as `InvalidArgument` on `statement`.
+3. **Is the domain line for this kind?** If the first line is another kind's domain string,
    refuse with the other-kind sentence.
-5. **Is the signer known?** Look up the `signer` id in the trust set. If it is absent, refuse
-   with the unknown-signer sentence.
-6. **Is the signer trusted for this kind and this source?** If not, refuse. Then check that
-   the `publisher` line equals the entry's publisher.
-7. **Does the signature verify?** Issue ikigai-sign's verify through the kernel. This is the
+4. **Is the signer known?** Look up the `signer` id in the trust set. If there is no trust set,
+   or the id is absent, the check still runs step 5 against a fixed decoy key the host holds,
+   so the time it takes does not show whether the id is present. It then refuses with the
+   not-accepted sentence.
+5. **Does the signature verify?** Issue ikigai-sign's verify through the kernel. This is the
    call ikigai-lisp already makes (ikigai-lisp `src/lib.rs:877-885`) and ikigai-layers makes
    (ikigai-layers `src/onboard/apply.rs:253-264`):
 
@@ -507,17 +516,23 @@ first refusal.
    (ikigai-embedded `src/lib.rs:2155-2176`). The comparison is on `valid:`, with the colon,
    as in ikigai-layers. An `Err` from `urn:sign:verify` (a graph with two signature nodes, an
    unreadable key) is passed on as `InvalidArgument` on `sig`. Decision 6 is about replacing
-   the prefix comparison with a typed verdict.
-8. **Is it the name asked for?** If the statement's `name` line differs from the `name`
+   the prefix comparison with a typed verdict. A verdict that is not `valid:` is refused with
+   the not-accepted sentence.
+6. **Is the signer trusted for this kind and this source, and does the publisher match?** These
+   checks run only after the signature verifies. A refusal here may say which check failed
+   (kind, source or publisher), but it never lists the kinds, sources or publisher the host
+   accepts for that signer.
+7. **Is it the name asked for?** If the statement's `name` line differs from the `name`
    argument, refuse with the name-mismatch sentence.
-9. **Does the content match?** If the `digest` argument does not equal the statement's
+8. **Does the content match?** If the `digest` argument does not equal the statement's
    `digest` line, refuse with the digest-mismatch sentence. For a bundle, the check also
    takes `description` (the description bytes), hashes it, and compares the result with the
    `description` line before it parses anything in it.
-10. **Answer** the record described under [Resource map](#resource-map).
+9. **Answer** the record described under [Resource map](#resource-map).
 
-Steps 1 to 6 run before any cryptography and before the key is resolved, so a stranger's
-statement costs the host no verification.
+Steps 1 to 3 run before any cryptography, so a malformed or mislabeled statement costs the
+host no verification. A statement that names a signer id always costs one verification, real
+or decoy, which is what keeps the trust set's membership out of the timing.
 
 ## Refusals and their sentences
 
@@ -529,15 +544,13 @@ bundle, a script, an arrangement.
 
 | Condition | Class | Sentence |
 |---|---|---|
-| No trust set, or an unreadable one | `Denied` | This host trusts no signers, so it accepts nothing on a signature alone. There is no trust set at {path}. Add a signer to accept signed work. (An unreadable file uses: The trust set at {path} could not be read ({reason}), so this host accepts nothing on a signature alone until it is fixed.) |
-| Missing signature | `Denied` | {name} from {source} has no signature, and this host accepts {kind} from outside only when a signer it trusts signed it. |
+| Before verification: no trust set, an unknown signer, or a signature that does not verify (one sentence for all three) | `Denied` | This host does not accept work signed by {presented signer id}. |
+| Missing signature | `Denied` | {name} has no signature, so it cannot be accepted on a signature. |
 | Malformed statement | `InvalidArgument` (`statement`) | The statement for {name} is not a valid signed statement: {what is wrong, naming the line}. |
 | A signature for another kind | `InvalidArgument` (`statement`) | {name} was signed as {other kind}, not as {kind}, so it cannot be accepted as {kind}. |
-| Unknown signer | `Denied` | {name} is signed by {signer id}, which is not in this host's trust set. |
-| Signer not trusted for this kind | `Denied` | {signer id} ({publisher}) is trusted here for {kinds it has}, not for {kind}, so {name} is refused. |
-| Signer not trusted for this source | `Denied` | {signer id} ({publisher}) is not trusted for work fetched from {source}, so {name} is refused. |
-| Publisher does not match the signer | `Denied` | {name} names {claimed publisher} as its publisher, but it is signed by the key for {entry publisher}. |
-| The signature does not verify | `Denied` | The signature on {name} does not verify against the key for {signer id}: {ikigai-sign's reason}. |
+| After verification: signer not trusted for this kind | `Denied` | {signer id} is not trusted here for this kind of work, so {name} is refused. |
+| After verification: signer not trusted for this source | `Denied` | {signer id} is not trusted here for work fetched from {source}, so {name} is refused. |
+| After verification: publisher does not match the signer | `Denied` | {name} names a publisher that {signer id} does not speak for here, so it is refused. |
 | Name mismatch | `InvalidArgument` (`name`) | The package for {requested name} is signed for another name, so it cannot be loaded as {requested name}. |
 | Digest mismatch | `InvalidArgument` (`digest`) | {name} from {source} hashes to {actual}, not the {claimed} its statement signs. |
 | A script whose ceiling is not its requires | `InvalidArgument` (`ceiling`) | The statement for {name} declares a ceiling that differs from what the script requires. |
@@ -596,8 +609,8 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 | Source `urn:iki:trust:set`, `urn:iki:trust:set:kind:{kind}`, `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:read` |
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
-| Source `urn:iki:trust:signer:id:{id}:key` | Nothing. A public key is public, as with `urn:codekey:{file}` (ikigai-embedded `src/lib.rs:2155-2170`, `:2288-2295`), and `urn:sign:verify` must resolve it under whatever capability the check runs with. |
-| Source `urn:iki:trust:check:kind:{kind}` | Nothing (Decision 8). Like `urn:sign:verify`, it is a pure check. What it reveals, whether a signer is trusted, is what loading the thing would reveal anyway. |
+| Source `urn:iki:trust:signer:id:{id}:key` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under the trust space's authority, not the caller's. How the trust space holds that capability for its own sub-request is settled in follow-on item 3. |
+| Source `urn:iki:trust:check:kind:{kind}` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
 | Source and Sink `urn:iki:statement:digest:{hex}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:write`. |
 
 No action here needs `urn:cap:sign`. The host verifies and never signs.
@@ -803,9 +816,16 @@ These are items to file once the decisions are made. None of them is code in thi
    key whose raw-program signatures carry no domain should not also vouch for statements. Then
    file a `program` kind with its own domain line, and move `--code-signer` onto the trust set
    after a compatibility period.
-8. **Whether the check needs a capability.** **Recommendation:** no. It is a pure function of
-   public inputs and the host's trust set, like `urn:sign:verify`. Reading the trust set's
-   listing still needs `urn:cap:trust:read`, so the whole list is not enumerable without it.
+8. **Whether the check needs a capability.** **Recommendation:** no, with the limits stated
+   here. An open check does let a caller learn something. A caller who holds a valid signed
+   package from some key learns whether that key is trusted, and for which check (kind,
+   source or publisher) it fails. That is no more than loading the package would show. A
+   caller with no valid signature learns nothing beyond what the uniform not-accepted
+   sentence and the decoy verification leave: a timing difference too small to rely on, but
+   not zero. So the list **can** be enumerated one candidate key at a time by someone who
+   holds valid signatures from those keys. It cannot be listed without
+   `urn:cap:trust:read`, which the set, its views and the key view all require. If that
+   residue is too much, the check requires `urn:cap:trust:check`, and each consumer holds it.
 10. **A text statement rather than a signed graph of the bundle description.** Options:
    (a) a short text statement that names the description file by its digest over exact bytes,
    as here; (b) sign a canonical graph of the bundle description itself, the way core signs an
