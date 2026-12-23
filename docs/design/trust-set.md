@@ -236,7 +236,7 @@ trust check. Content digests inside a statement (`blake3:…`, `sha256:…`) are
 names, and keep the spelling their crates give them.
 
 `urn:iki:publisher:name:{name}` is an identifier, not a resource. The operator assigns it in
-a signer entry, `{name}` follows the one-segment name grammar under
+a signer entry, `{name}` follows the format 1 rule for bundle and arrangement names under
 [Verification](#verification-with-ikigai-signs-calls), and format 1 serves nothing under it.
 
 **The operator's capabilities are never anyone else's.** `urn:cap:trust:write`,
@@ -466,7 +466,7 @@ description itself.
   is refused.
 - `ceiling` values are in strictly ascending byte order. So a duplicate is refused, not
   merged. A data-only arrangement's statement has no `ceiling` lines.
-- `name` follows the name grammar. `signer` is `sha256-` and 64 lowercase hex digits.
+- `name` follows its kind's name grammar. `signer` is `sha256-` and 64 lowercase hex digits.
   `digest` is `blake3:` (bundle) or `sha256:` (script, arrangement) and 64 lowercase hex
   digits. `description` is `blake3:` and 64 lowercase hex digits.
 - Format 1 has no number fields: budgets live in the bundle description. Any later number
@@ -684,11 +684,20 @@ fetched).
 **The name is bound.** The statement signs `name`, and the check compares the statement's
 `name` line with the `name` argument after the signature verifies. A mismatch is refused, so a
 source cannot serve a trusted signer's valid package for `debug-panel` under the name `login`.
-A name is one segment: 1 to 64 bytes of lowercase ASCII letters, digits and hyphens, starting
-and ending with a letter or digit, with no colon, slash, dot or whitespace. The grammar is
-`[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?`, the same one-segment rule core gives an application's
-name (ikigai-core `docs/design/application-document.md`, section 4). A `name` argument or line
-that does not match it is `InvalidArgument` on `name`. It runs these steps in order and stops at the
+A name follows its **kind's own grammar**, so the check never refuses a name its kind allows:
+
+- `script`: ikigai-script's rule, unchanged. 1 to 64 bytes; the first a lowercase ASCII letter
+  or digit; the rest lowercase ASCII letters, digits, `-` or `_` (ikigai-script
+  `src/name.rs:81`, `:96-107`). So `daily_report` can be signed.
+- `bundle` and `arrangement`: no grammar is defined for them yet, so format 1 uses the
+  script rule, `[a-z0-9][a-z0-9_-]{0,63}`, until the bundle design (R3c) or the ui-config
+  note defines one. A later grammar may only narrow this one for its kind.
+- `application`: core's name, whatever core accepts. Core's section 4 says only that it is one
+  segment with no `:` (ikigai-core `docs/design/application-document.md`, section 4); the
+  check takes the name core's loader already accepted and adds no rule of its own.
+
+Every one of these is one segment with no colon, slash, dot or whitespace. A `name` argument
+or line that does not match its kind's grammar is `InvalidArgument` on `name`. It runs these steps in order and stops at the
 first refusal.
 
 The steps are split at the signature. Before a signature verifies, the caller is
@@ -840,7 +849,7 @@ These rules come from the existing decisions and hold for all three kinds.
   identity, not an anonymous or unstamped capability (ikigai-script `src/authority.rs:369`).
 - **A signature never makes a bundle run on its own.** A signed bundle runs only because an
   operator declared it. That act is a Sink of the bundle atom `urn:runtime:bundle:name:{name}`
-  (name grammar as for the check's `name`). The Sink names the source to fetch from and may
+  (the bundle name grammar under [Verification](#verification-with-ikigai-signs-calls)). The Sink names the source to fetch from and may
   pin a statement digest. It requires `urn:cap:bundle:install`, a capability proposed here
   that is the operator's and, like `urn:cap:trust:write`, is never in any signed work's
   authority. The host then checks the package as a `bundle`, under that name, before it
