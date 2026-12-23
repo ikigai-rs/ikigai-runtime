@@ -723,13 +723,47 @@ the form comes from the extension alone, and the operator chose that directory.
 Every form is held to core's other bounds (section 9): at most 4,096 parts and 65,536 nodes.
 Exceeding one is a refusal, never a truncation.
 
-**3. Find the root.** The root of a graph is the one node that is the subject of at least one
-triple and the object of none. A graph with an `app:Application` node has that node as its
-root, and it must also meet this definition. A graph with no `app:Application` must have
-exactly one such node, and that node must be typed with the ui-config class on the data-only
-list. A graph with no such node, or more than one, is refused, `InvalidArgument` on
-`content`. A blank node anywhere is refused, as core refuses it (section 11, `BlankNode`), so
-"the same node" is always an IRI comparison.
+**3. Find the root, and with it the branch.** The root of a graph is the one node that is the
+subject of at least one triple and the object of none. A graph with no such node, or more than
+one, is refused, `InvalidArgument` on `content`. A blank node anywhere is refused, as core
+refuses it (section 11, `BlankNode`), so "the same node" is always an IRI comparison. That
+includes list cells: Turtle's `( … )` collection syntax and JSON-LD's `@list` make blank
+nodes, so a list in a ui-config is written with IRI-named cells (`rdf:first` and `rdf:rest` on
+IRIs), or the file is refused. The root's type picks one of two branches before step 4 runs:
+
+- **Branch A: the root is typed `app:Application`.** The file is a candidate application
+  document. Steps 4 and 5 run over every triple **except the root exemption**: the root's
+  `rdf:type app:Application` triple, its `app:name` triple, and the triples core leaves out of
+  a document's identity (`app:signature` and `app:status`, ikigai-core
+  `docs/design/application-document.md`, section 4) with the `app:Signature` node the
+  signature triple leads to. If any triple outside the exemption has a term off the data-only
+  list or a value step 5 calls a program, the file is an **application document** and goes to
+  core's path, where core's loader applies its own vocabulary check and may still refuse it.
+  If every triple outside the exemption passes, the file is **"an `app:Application` root and no
+  program"**, and Decision 24, not decided, says what it is; until it is decided, it is
+  refused.
+- **Branch B: the root is not typed `app:Application`.** The root must be typed with a ui-config
+  root class on the data-only list, or the file is refused. Steps 4 and 5 run over every triple,
+  with no exemption. If all pass, the file is **data-only**. If any term or value would make it
+  a program, the file is **refused**, not sent to the draft path: core requires an
+  `app:Application` root and refuses unknown terms (ikigai-core
+  `docs/design/application-document.md`, sections 1 and 2), so no application document exists
+  for it to become. A ui-config that holds a program is an application document only when it
+  is written as one, under core's root. Format 1's data-only list has no ui-config root class
+  yet (see step 4), so in format 1 every branch-B file is refused.
+
+**The outcomes are a closed set.** Every file gets exactly one of three: **data-only** (checked
+as an `arrangement` statement), **application document** (to core's path, through
+`urn:iki:trust:check:kind:application`), or **refused** (`InvalidArgument` on `content`). The
+steps decide in this order, and the first that decides wins: the bounds of step 1, the parse of
+step 2 and the root of step 3 refuse first; then any value step 5 refuses; then, by branch,
+program or no program.
+
+| Root | Every term and value outside the exemption passes | A term or value makes it a program | A value step 5 refuses |
+|---|---|---|---|
+| Typed `app:Application` (branch A) | Decision 24; refused until it is decided | Application document | Refused |
+| Typed with a ui-config root class on the list (branch B) | Data-only | Refused | Refused |
+| Typed otherwise, untyped, none, or more than one | Refused | Refused | Refused |
 
 **4. Decide on the graph, by full IRIs, with an allow-list over every namespace.** Every
 predicate and every class (every object of `rdf:type`) in the graph, in **any** namespace, is
@@ -750,11 +784,12 @@ unknown `app:` term does. The namespaces in play today are:
   `rdf:first`, `rdf:rest` and `rdf:nil` are on the list.
 
 The data-only list names screens, elements, slots, flows, flow steps and their gates as data,
-setting defaults, theme tokens, and the ui-config class. Nothing in `app:` is on it in format 1:
-`app:Program`, `app:programs`, `app:language`, `app:answers`, `app:arrangement`, `app:Request`,
-`app:Lens`, `app:Need` and `app:authority` all make the file a program, and so does a Lisp
-screen (ikigai-ui `src/lib.rs:29-32`). Because every term is checked, the program markers of
-core's section 1 need no list of their own: they are simply not on the allow-list.
+setting defaults, theme tokens, and the ui-config root class. Nothing in `app:` is on it in
+format 1. So outside the root exemption, `app:Program`, `app:programs`, `app:language`,
+`app:answers`, `app:arrangement`, `app:Request`, `app:Lens`, `app:Need`, `app:authority` and
+every other `app:` term make the file a program: in branch A it goes to core's path, and in
+branch B it is refused. Because every term is checked, the program markers of core's section 1
+need no list of their own: they are simply not on the allow-list.
 
 **5. What the test does with values.** The allow-list governs terms. These cases are about
 what a value holds:
@@ -786,14 +821,15 @@ data-only.
 
 - **An empty file, or one that is only comments or whitespace,** is not a ui-config: it has no
   root. It is refused, `InvalidArgument` on `content`, in both cases and from every source.
-- **A file with an `app:Application` root and no program** is **not decided** (Decision 24).
-  Decision 4 says a ui-config that holds a program is an application document; it does not say
-  that an application document without a program is a ui-config. Core gives that root an
-  `app:arrangement` (a kernel topology), `app:Request`s (named sinks and deletes), `app:Lens`es
-  (a program or a door), `app:Need`s and `app:authority` (ikigai-core
-  `docs/design/application-document.md`, section 1), and none of those is a program marker in
-  step 3. Until Decision 24 is made, an implementation refuses such a file,
-  `InvalidArgument` on `content`, rather than give it either identity.
+- **A file with an `app:Application` root and no program**, as step 3 defines it (every triple
+  outside the root exemption passes steps 4 and 5), is **not decided** (Decision 24). Decision
+  4 says a ui-config that holds a program is an application document; it does not say that an
+  application document without a program is a ui-config. In format 1 no such file exists in
+  practice, because nothing in `app:` is on the list, so a root that carries an
+  `app:arrangement`, an `app:Request`, an `app:Lens`, an `app:Need` or `app:authority` is
+  already an application document under branch A. Until Decision 24 is made, an
+  implementation refuses a file that does meet the definition, `InvalidArgument` on
+  `content`, rather than give it either identity.
 - **A file with more than one root, or none,** is refused, `InvalidArgument` on `content`
   (step 3).
 
@@ -806,7 +842,8 @@ into something else, and a remote context that could mean one thing at check tim
 another at load time is refused. Which form is parsed is signed in the `form` line, so a
 mirror cannot pick a second form for the same bytes. Every predicate and class, in every
 namespace, is on the allow-list or makes the file a program, so a new, misspelled or foreign
-term fails toward the draft. Finally, the host loads the graph it tested,
+term fails toward core's path under an `app:Application` root, where core's own check
+applies, and toward refusal under any other root; never toward loading. Finally, the host loads the graph it tested,
 from the same bytes, never a second fetch or a second parse with another reader.
 
 ### The signed package
@@ -1499,7 +1536,10 @@ These are items to file once the decisions are made. None of them is code in thi
    never checked as an `arrangement` statement, and a statement served beside it is ignored.
    (b) **it is data-only only if it holds nothing but screens and setting defaults**: no
    `app:arrangement`, `app:Request`, `app:Lens`, `app:Need` or `app:authority`, and no term
-   outside the data-only list. Such a file's one identity is the `sha256:` statement digest,
+   outside the data-only list. This is satisfiable through step 3's root exemption: the root's
+   `rdf:type app:Application` and `app:name`, and the signature and status triples, are not
+   tested, so a file whose every other triple passes steps 4 and 5 meets it, once follow-on
+   item 11 puts the screen and setting-default terms on the list. Such a file's one identity is the `sha256:` statement digest,
    and core's loader must refuse it (it is not an application document anywhere); a file
    with any of those terms takes core's path, with core's `b3:` version only.
    (c) **as the previous revision wrote it**: any such file without a program marker is
