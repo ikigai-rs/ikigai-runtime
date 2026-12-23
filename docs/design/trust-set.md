@@ -383,7 +383,10 @@ person published stays published.
   published them. That publish was the person's act, so it stands. The host records which
   signer vouched for the draft, so an operator can find everything a removed signer once
   vouched for.
-- **The signer's ceiling term of work that stays published.** That work's authority includes
+- **Application documents that are still drafts.** Removing a signer changes only the draft's
+  flag: a draft it vouched for becomes flagged, as if it had arrived from an unknown signer. It
+  stays a draft, and its authority once published does not depend on the signer (Decision 23).
+- **The signer's ceiling term of a published script.** That work's authority includes
   the signer entry's `ceiling` as one term of the meet. When the work is accepted (a person
   publishes it), the host **snapshots** that term, as ikigai-script snapshots what the
   publisher held at publish (`grant_at_publish`, ikigai-script `src/authority.rs:552`). After
@@ -848,7 +851,8 @@ These rules come from the existing decisions and hold for all three kinds.
 - **A signature never grants anything.** The statement's ceiling is a declaration, not a
   grant. Authority on this host is the least of:
   1. what the work declares (the statement's `ceiling`);
-  2. what its publisher held. For work from outside, this is the signer entry's `ceiling` on
+  2. what its publisher held. For a bundle or a script from outside, the kinds that load
+     through a statement, this is the signer entry's `ceiling` on
      this host. For a script a person publishes here, it is also what that person held at
      publish, snapshotted by `grant_at_publish` (ikigai-script `src/authority.rs:552`);
   3. what the caller holds;
@@ -856,7 +860,16 @@ These rules come from the existing decisions and hold for all three kinds.
      `<config home>/script-authority/{name}` for a script (ikigai-script
      `src/authority.rs:41-42`).
 
-  An entry with `ceiling = []` lets a signer's work load and run with no authority beyond
+  **An application document is different (Decision 23, the owner's decision C).** A signer
+  entry's ceiling is **not** a term of its authority. Core's meet stands unchanged: what the
+  document declares (`app:authority`), what the loader allows and the host's ceiling
+  (ikigai-core `docs/design/application-document.md`, section 3). So signing a document never
+  gives it less authority than leaving it unsigned would. An unsigned, flagged draft that a
+  person publishes runs under exactly that meet, the same as a signed one; the signature
+  changes only the flag a reviewer sees. A signer removed after a draft was stored changes
+  only that flag, never the authority.
+
+  An entry with `ceiling = []` lets a signer's bundle or script load and run with no authority beyond
   what the world gives with none: for a bundle, the `endpoint` world's empty WASI context
   (`crates/ikigai-runtime-wasmtime/src/component/mod.rs:6-9`).
 - **A signature never lets something skip a draft state.** A data-only arrangement has no
@@ -1187,3 +1200,11 @@ These are items to file once the decisions are made. None of them is code in thi
    files expand `~` everywhere. **Recommendation:** (a). The policy file is per host and per
    user, so `~` there is unambiguous at the moment it is read; the trust set is the shared
    record of trust, and an entry in it should mean the same directory whoever reads it.
+23. **A signer entry's ceiling for an application document. Decided by the owner, 2026-12-22
+   (C).** The ceiling is a term of the meet only for the kinds that load through a statement:
+   bundles and scripts. For an application document, core's meet (declared, loader, host
+   ceiling) stands unchanged, so signing never yields less authority than not signing, an
+   unsigned draft a person publishes gets the same meet as a signed one, and removing a signer
+   changes only a draft's flag. **Rejected:** intersecting the signer entry's ceiling into an
+   application document's authority, which would make an unsigned document, published by the
+   same person, hold more than a signed one.
