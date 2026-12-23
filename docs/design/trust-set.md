@@ -213,20 +213,37 @@ segment boundary.
 
 ## Resource map
 
-All names are singular and type-first, with a keyed partition after the type.
+All names are singular and type-first. The bare type is the whole set, and every partition is
+by a named key. A key value is one segment with no colon. So the signer id and the statement
+digest are both spelled `sha256-` and 64 lowercase hex digits, with a hyphen, not a colon.
+`urn:iki:trust:signer:id:{id}` then matches one segment only, and cannot also match the
+`…:key` view below it. The statement sits under the trust type because it exists only for the
+trust check. Content digests inside a statement (`blake3:…`, `sha256:…`) are values, not
+names, and keep the spelling their crates give them.
+
+`urn:iki:publisher:name:{name}` is an identifier, not a resource. The operator assigns it in
+a signer entry, `{name}` follows the one-segment name grammar under
+[Verification](#verification-with-ikigai-signs-calls), and format 1 serves nothing under it.
+
+**The operator's capabilities are never anyone else's.** `urn:cap:trust:write`,
+`urn:cap:trust:delete` and `urn:cap:bundle:install` belong to the operator. The host strips
+them from every signer's ceiling, every statement's ceiling and every signed work's effective
+authority, as core strips publish and retire from an application's authority (ikigai-core
+`docs/design/application-document.md`, section 5). A trust-set file whose entry lists one of
+them in its `ceiling` is refused when it is loaded.
 
 | Name | What it is | Atom or composition | Verbs |
 |---|---|---|---|
 | `urn:iki:trust:signer:id:{id}` | One signer entry: its key, publisher, kinds, sources, ceiling and optional `replaces`. | Atom, holds state | Source, Sink (add or update), Delete (remove) |
 | `urn:iki:trust:signer:id:{id}:key` | That signer's public key as SPKI PEM, served from the entry so it can be passed to `urn:sign:verify` as `key=`. | Composition: a view of the signer atom | Source |
-| `urn:iki:trust:set` | The whole trust set: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
-| `urn:iki:trust:set:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:set` | Source |
-| `urn:iki:statement:digest:{hex}` | One signed statement, named by the SHA-256 of its bytes, the same digest ikigai-sign puts in `sig:contentHash`. Write-once. | Atom, holds content | Source, Sink (write-once) |
+| `urn:iki:trust:signer` | The whole trust set, as the bare type: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
+| `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
+| `urn:iki:trust:statement:digest:{digest}` | One signed statement, named by `sha256-` and the hex SHA-256 of its bytes, the digest ikigai-sign puts in `sig:contentHash` (there spelled `sha256:`). Write-once. | Atom, holds content | Source, Sink (write-once) |
 | `urn:iki:trust:check:kind:{kind}` | The one verification action: given a statement, its signature, the source and the content digest the consumer computed, it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
 
 The signer atoms are the only state. In the design recommended under
 [Decisions](#decisions-for-brian), they are stored in one file (see the next section), so
-`urn:iki:trust:set`'s version changes whenever any signer changes. Statements are
+`urn:iki:trust:signer`'s version changes whenever any signer changes. Statements are
 content-addressed. The check holds no state of its own.
 
 The answer of `urn:iki:trust:check:kind:{kind}` is a small record, not just a yes:
@@ -255,7 +272,7 @@ allow an app file that may only narrow trust is Decision 2.
 format = 1
 
 [[signer]]
-id = "sha256:3b1f…"                      # checked against the key on every load
+id = "sha256-3b1f…"                      # checked against the key on every load
 publisher = "urn:iki:publisher:name:acme" # the name this key speaks for
 kinds = ["arrangement"]
 sources = ["git:https://github.com/acme/ui-configs", "dir:/srv/arrangements"]
@@ -265,7 +282,7 @@ key = """
 MCowBQYDK2VwAyEA…
 -----END PUBLIC KEY-----
 """
-# replaces = "sha256:…"                   # set while rotating, see below
+# replaces = "sha256-…"                   # set while rotating, see below
 ```
 
 The key is inline. ikigai-lisp anchors trust on a key IRI and warns that "whoever can write that
@@ -366,7 +383,7 @@ ikigai-signed/1 bundle
 digest blake3:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 name probe
 publisher urn:iki:publisher:name:acme
-signer sha256:3b1f…
+signer sha256-3b1f…
 ceiling urn:cap:fs:read:/data
 ceiling urn:cap:net:connect:api.example.org:443
 description blake3:1c0a…
@@ -671,12 +688,12 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 
 | Action | Declares and enforces |
 |---|---|
-| Source `urn:iki:trust:set`, `urn:iki:trust:set:kind:{kind}`, `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:read` |
+| Source `urn:iki:trust:signer`, `urn:iki:trust:signer:kind:{kind}`, `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:read` |
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
 | Source `urn:iki:trust:signer:id:{id}:key` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under the trust space's authority, not the caller's. How the trust space holds that capability for its own sub-request is settled in follow-on item 3. |
 | Source `urn:iki:trust:check:kind:{kind}` | Nothing (Decision 8). Before a signature verifies, every trust refusal is the one not-accepted sentence, and the timing is evened out with a decoy verification. |
-| Source and Sink `urn:iki:statement:digest:{hex}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:write`. |
+| Source and Sink `urn:iki:trust:statement:digest:{digest}` | Source needs nothing, because the statement is content-addressed. A Sink is write-once and needs `urn:cap:trust:statement:write`, its own capability, so a consumer that stores statements never holds the one that adds signers. |
 
 No action here needs `urn:cap:sign`. The host verifies and never signs.
 
@@ -685,7 +702,7 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 - **Statements** are named by their digest, so a Source answer is cacheable forever, like the
   runtime's artifact atom (`crates/ikigai-runtime/src/loader.rs:4-5`).
 - **The trust set and its views** are cacheable under one golden thread,
-  `urn:iki:trust:set`. The host cuts it on every write, every hand edit it notices and every
+  `urn:iki:trust:signer`. The host cuts it on every write, every hand edit it notices and every
   rotation.
 - **A signer's key** is cacheable under the same thread. ikigai-sign's verdict is "exactly as
   cacheable as its key" (ikigai-sign `src/lib.rs:87-98`), so verdicts invalidate when the
@@ -794,7 +811,7 @@ These are items to file once the decisions are made. None of them is code in thi
 **The trust set itself** (where it lives is Decision 1):
 
 1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids from SPKI DER.
-2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:set` thread.
+2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:signer` thread.
 3. Implement `urn:iki:trust:check:kind:{kind}` and the refusal table, with tests 1 to 8 and
    13 to 15.
 4. A host command line: `trust add`, `trust rotate`, `trust remove` and `trust list`, writing
