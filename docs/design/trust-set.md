@@ -482,14 +482,16 @@ its algorithm, and the consumer recomputes it from the bytes it fetched. A misma
 refusal (see below). Each of the three kinds already has its own content identity: the
 runtime's artifact digest, ikigai-script's version digest and core's application-document
 version. This design adds no fourth name for any of them. The one new identity is for the
-data-only arrangement that is not RDF, which has none today.
+data-only arrangement, which has none today: a program-free file in any of the four forms is
+not an application document under the owner's decision, so core's identity does not apply
+to it.
 
 | Kind | Digest | Computed over | Already defined at |
 |---|---|---|---|
 | `bundle` | `blake3:` and 64 lowercase hex digits | The component or core module's exact bytes | `crates/ikigai-runtime/src/loader.rs:19-21` |
 | `script` | `sha256:` and 64 lowercase hex digits | `Version::canonical()`: language, sorted `requires`, optional budget, source | ikigai-script `src/model.rs:130-189` |
-| `arrangement`, an application document | No statement. Core's `b3:` version digest | Core's canonical N-Triples, without the signature and status triples | ikigai-core `docs/design/application-document.md`, section 4 |
-| `arrangement`, data-only and not RDF | `sha256:` and 64 lowercase hex digits | The arrangement file's exact bytes. Anything it references (an asset) is named inside it by its own digest. | New, Decision 4 |
+| An arrangement that holds a program (an application document) | No statement. Core's `b3:` version digest | Core's canonical N-Triples, without the signature and status triples | ikigai-core `docs/design/application-document.md`, section 4 |
+| `arrangement`, data-only, in any of the four forms | `sha256:` and 64 lowercase hex digits | The arrangement file's exact bytes. Anything it references (an asset) is named inside it by its own digest. | New, Decision 4 |
 
 Digests are compared as written, so the statement must carry the lowercase spelling. The test
 `a_digest_is_lowercase_tagged_hex_and_compared_as_written`
@@ -511,50 +513,64 @@ on ikigai-script's `Version::digest` pins it for scripts (ikigai-script `src/mod
 
 ### Two arrangement cases
 
-An arrangement reaches a host in one of two cases, and the two cases are signed differently.
+This section follows ikigai-ui's ui-config note (ikigai-ui `docs/design/ui-config.md`, main
+at commit `823e965`, decided 2026-12-22), which this design must serve as its third
+consumer. A ui-config is data, written in one of four forms: an outline, an s-expression
+datum, Turtle or JSON-LD (ui-config note, section 1, "a config in a format"). Its section 5
+says: one trust set shared with bundles and scripts; a data-only ui-config loads on a trusted
+signature; one that holds a program is an application document that lands as a draft; an
+unsigned data-only one is admitted only from a local directory, by an explicit setting.
 
-1. **An application document.** This is a Turtle graph with one `app:Application` root, as
-   core defines it. It may contain programs. It is identified and signed exactly as core says,
-   unchanged: its version is the `b3:` content id over the canonical N-Triples without the
-   signature and status triples, and the signed bytes are `"ikigai-application-v1\n" ‖ name
-   ‖ "\n" ‖ version-digest`, with the signature carried inside the document. It has no
-   statement, and a statement served beside it is ignored. The trust set does not change
-   what is signed. It decides only **whose** signature counts: the signature's signer key id
-   must be a signer id in the trust set, trusted for `arrangement` and for the source the
-   document came from.
-2. **A data-only arrangement that is not RDF.** This is an arrangement in a non-RDF file form,
-   such as the arrangement files hosts use today (ikigai-core
-   `docs/design/application-document.md`, section 13). It carries no program. Only this case
-   uses the statement shape, with the domain line `ikigai-signed/1 arrangement`.
+**The case is decided by program or no program, never by written form** (Decision 4, the
+owner's decision of 2026-12-22). In any of the four forms:
 
-**How a verifier knows which case it is in, before it trusts anything in the file.** The
-case comes from the form of the bytes. Neither the statement nor the signer decides it. The
-verifier first runs core's inspection parse on the content, which is bounded and runs
-nothing (ikigai-core `docs/design/application-document.md`, section 5: "Nothing parses beyond
-what inspection needs").
+1. **A data-only arrangement** (it holds no program) loads on a trusted signature, through
+   the statement shape with the domain line `ikigai-signed/1 arrangement`. Its content digest
+   is `sha256:` over the file's exact bytes. This holds for a Turtle or JSON-LD file too,
+   including one with an `app:Application` root, as long as it holds no program.
+2. **An arrangement that holds a program** is an application document. It is identified and
+   signed exactly as core says, unchanged: its version is the `b3:` content id over the
+   canonical N-Triples of its graph without the signature and status triples, and the signed
+   bytes are `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, with the signature
+   carried inside the document (ikigai-core `docs/design/application-document.md`, decisions
+   3 and 4, section 4). Core's identity is over the graph, so it is the same whichever form
+   denotes that graph; an s-expression document reaches the graph through core's front end
+   (section 7). It has no statement, and a statement served beside it is ignored. It always
+   lands as a draft, and only a person publishes it (section 5). The trust set does not
+   change what is signed. It decides only **whose** signature counts, through
+   `urn:iki:trust:check:kind:application` (see [Resource map](#resource-map)).
 
-- If the content is Turtle, it is an application document. It goes to core's path. If it
-  does not meet core's rules, core's refusal applies.
-- If the content is not Turtle, the verifier parses it as the data-only form. If it contains
-  a program node, it is refused as `InvalidArgument` on `content`, because a program arrives
-  only inside an application document, where it lands as a draft. Otherwise it is case 2 and
-  needs a statement.
+Which case a file is in is decided by [the case test](#the-case-test), from the content bytes
+alone, before the statement, the signature or the trust set is read.
 
-So a signer cannot move a program into the data-only case by choosing a domain line or a
-field. A data-only arrangement in RDF is case 1 too. It is an application document without
-programs, and it lands as a draft like any other.
-
-**Unsigned or unknown-signer arrangements.**
+**Unsigned and unknown-signer arrangements.**
 
 - **An application document** that is unsigned, whose signature does not verify, or whose
-  signer is not in the trust set for `arrangement` and its source lands as a **flagged draft**,
-  as core says (ikigai-core `docs/design/application-document.md`, section 11). It is never
-  refused outright. The flag records which of the three it was, so a person reviewing the
-  draft sees it. A trusted signature removes the flag, and the document is still a draft until
-  a person publishes it.
-- **A data-only arrangement** has no draft state. If it is unsigned or its signer is not
-  trusted, the check refuses it and the host does not load it. Nothing is stored, and the host
-  keeps running whatever arrangement it had.
+  signer is not trusted for it and its source lands as a **flagged draft**, as core says
+  (ikigai-core `docs/design/application-document.md`, section 11). It is never refused
+  outright. A trusted signature removes the flag, and the document is still a draft until a
+  person publishes it.
+- **A data-only arrangement with a trusted signature** loads.
+- **An unsigned data-only arrangement** is admitted only when both hold: it came from a `dir:`
+  source (a directory on this machine), and the host's ui-config policy sets
+  `unsigned = "local-only"` (ui-config note, section 4). The default is `unsigned = "refuse"`.
+  It is never admitted from a `url:` or `git:` source, whatever the setting. When it is
+  admitted, the trust set is not consulted and the host labels it as unsigned and local.
+- **Any other data-only arrangement** (unsigned from a network source, unsigned with the
+  default setting, or signed by a signer that is not trusted for it) is refused, `Denied`, as
+  the ui-config note says ("Untrusted or unsigned: Denied, in words", section 8). Nothing is
+  stored, and the host keeps whatever arrangement it had.
+
+**Two differences from the ui-config note that are not decided.** Each is a numbered decision
+with options and a recommendation; this document does not pick one silently.
+
+- **Whom the host policy names.** The note's policy names whom it accepts as
+  `trust = ["urn:iki:principal:name:design-team"]` (section 4). This document names a signer by
+  its key's signer id, with a publisher IRI the operator assigns. Decision 21 says how one maps
+  to the other.
+- **The source path.** The note writes a source as `dir:~/.ikigai/ui` (section 4). This
+  document needs an absolute path, because a `dir:` entry is canonicalized and compared.
+  Decision 22 says how `~` is treated.
 
 ### The signed package
 
@@ -849,8 +865,11 @@ Tests the implementation would need, with names in this repository's style:
    `a_package_signed_for_one_name_is_refused_under_another`.
 9. `a_signed_application_document_lands_as_a_draft`,
    `an_unsigned_or_untrusted_application_document_lands_as_a_flagged_draft`,
-   `a_turtle_arrangement_is_never_checked_as_a_statement`,
-   `a_non_rdf_arrangement_with_a_program_is_refused`, and
+   `a_data_only_arrangement_loads_on_a_statement_in_each_of_the_four_forms` (including a
+   Turtle file with an `app:Application` root and no program),
+   `an_unsigned_data_only_arrangement_loads_only_from_a_local_directory_under_local_only`
+   (refused from `url:` and `git:` whatever the setting, and under the default `refuse`),
+   `an_arrangement_holding_a_program_never_loads_through_a_statement`, and
    `a_signed_script_lands_as_a_draft_and_runs_only_after_a_person_publishes_it`.
 10. `authority_is_the_meet_of_declared_signer_caller_and_host`: a table in which each of the
     four terms in turn is the narrowest.
@@ -918,27 +937,30 @@ These are items to file once the decisions are made. None of them is code in thi
 
 **UI arrangements (the host that loads them, and ikigai-ui):**
 
-11. Define the non-RDF data-only arrangement form: one file, with assets named inside it by
-    digest and no program node.
-12. Load from `dir:`, `url:` (https only) and `git:` sources. Decide the case from the bytes
-    with core's inspection parse. Send an application document down core's path, with the
-    trust set as the source of trusted signer keys. Check a data-only file as an
-    `arrangement` statement.
+11. In ikigai-ui: publish the case test's closed list of data-only terms for each of the four
+    forms (outline, s-expression datum, Turtle, JSON-LD), and the bounded parse for each, so a
+    verifier decides the case before it trusts anything in the file.
+12. Load from `dir:`, `url:` (https only) and `git:` sources. Run the case test on the bytes.
+    Send a file that holds a program down core's path, checking its signature through
+    `urn:iki:trust:check:kind:application`. Check a data-only file as an `arrangement`
+    statement. Admit an unsigned data-only file only from `dir:` under
+    `unsigned = "local-only"`.
 13. A data-only file that passes the check becomes active. An application document lands as a
     draft, flagged if unsigned or untrusted, and is activated only by a person's publish.
     Unload data-only arrangements whose signer leaves (test 11).
 14. On ikigai-core: map core's signature node's "signer key id" to this design's signer id,
-    so that core's `UnknownSigner` means "not in the trust set for `arrangement` and this
-    source".
+    so that core's `UnknownSigner` means "not trusted for `application` and this source".
+15. Settle Decisions 21 and 22 between this document and the ui-config note, and make the
+    note's `[ui.config]` policy read the trust set rather than keep its own list.
 
 **ikigai-sign:**
 
-15. Offer a typed verdict, either an extra representation or a public pure function, so
+16. Offer a typed verdict, either an extra representation or a public pure function, so
     consumers stop comparing text prefixes (Decision 6).
 
 **ikigai-embedded and ikigai-lisp:**
 
-16. Refuse to start when a key is both a code signer and in the trust set (Decision 7), and
+17. Refuse to start when a key is both a code signer and in the trust set (Decision 7), and
     later, the `program` kind migration.
 
 ## Decisions for Brian
@@ -957,17 +979,15 @@ These are items to file once the decisions are made. None of them is code in thi
    **Recommendation:** keep `Denied`. The trust set is the host's grant to signers,
    ikigai-lisp already uses `Denied` for exactly this, and `Conflict` would tell a caller to
    read again and retry, which cannot help.
-4. **The arrangement's identity and signed shape.** Options: (a) every arrangement is an
-   application document, identified and signed only as core says, so a data-only arrangement
-   must also be written as RDF; (b) an application document uses core's identity and signed
-   bytes unchanged, and only a data-only arrangement that is not RDF uses the statement, with
-   SHA-256 over its exact bytes; (c) every arrangement uses the statement, which gives an
-   application document a second identity and a second signed shape beside core's.
-   **Recommendation:** (b). Option (c) lets two verifiers disagree about what was vouched for,
-   so it is ruled out. Option (a) is the long-term shape, but it would refuse the non-RDF
-   arrangement files hosts load today. The case is decided by the form of the bytes, never by
-   a signed field (see [Two arrangement cases](#two-arrangement-cases)). If core later
-   requires RDF for every arrangement, case 2 is retired and nothing else changes.
+4. **The arrangement's identity and signed shape. Decided by the owner, 2026-12-22 (A).**
+   The case is decided by program or no program, never by written form. A data-only
+   arrangement, in any of the four forms of the ui-config note, loads on a trusted signature
+   through the statement (`ikigai-signed/1 arrangement`). An unsigned data-only one is
+   admitted only from a `dir:` source under `unsigned = "local-only"`. One that holds a
+   program is an application document, with core's identity and signed bytes unchanged, and
+   lands as a draft. **Rejected:** deciding the case by whether the file is RDF (a data-only
+   arrangement in Turtle would have been an application document and a draft), and giving an
+   application document the statement's second identity beside core's.
 5. **Unload at once, or at the next reload, when a signer is removed.** **Recommendation:** at
    once, for what was accepted on the signature alone: data-only arrangements and bundles. A
    removal is usually a response to a leaked key, and waiting for a restart leaves the
@@ -1047,3 +1067,24 @@ These are items to file once the decisions are made. None of them is code in thi
 20. **Hand edits to the file are allowed and watched.** **Recommendation:** yes. The host
    watches the file, rereads it on change, and cuts the thread. A broken edit falls under
    Decision 16.
+21. **How the ui-config note's `trust` list maps to signers. Not decided.** The note's policy
+   names whom it accepts as `trust = ["urn:iki:principal:name:design-team"]` (ui-config note,
+   section 4); this document names a signer by key fingerprint and gives it a publisher IRI.
+   Options: (a) the `trust` list names publishers: a signer counts for a ui-config only if its
+   entry's `publisher` is in the list, and the trust set's publisher IRIs are spelled
+   `urn:iki:principal:name:{name}`, replacing `urn:iki:publisher:name:{name}`; (b) the `trust`
+   list names signer ids directly; (c) the note drops its `trust` list, and the trust set's
+   `kinds` and `sources` alone decide. **Recommendation:** (a). The operator still binds each
+   key to a principal in one place, the trust set; the ui-config policy can only narrow it
+   (a principal with no entry trusted for `arrangement` matches nothing, and the list never
+   adds a key); and a person reads a principal name, not a fingerprint. It means one rename
+   in this document's examples and none in the note.
+22. **`~` in a `dir:` source. Not decided.** The note writes `dir:~/.ikigai/ui` (section 4);
+   this document needs an absolute path, because a `dir:` entry is canonicalized and compared.
+   Options: (a) the host expands a leading `~/` to the home directory of the user it runs as,
+   once, when it reads the policy, then canonicalizes the result as any `dir:` entry; `~user`
+   and a `~` anywhere else are refused; the trust-set file itself stays absolute-only;
+   (b) both files accept only absolute paths, and the note changes its example; (c) both
+   files expand `~` everywhere. **Recommendation:** (a). The policy file is per host and per
+   user, so `~` there is unambiguous at the moment it is read; the trust set is the shared
+   record of trust, and an entry in it should mean the same directory whoever reads it.
