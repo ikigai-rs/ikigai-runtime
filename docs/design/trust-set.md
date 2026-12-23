@@ -144,10 +144,22 @@ These are the facts the design builds on. Each one was read from the file named.
 - **Trust set.** The host's one list of signers it trusts, and for what. A host has at most one.
 - **Signer.** One public key the host trusts, with the publisher name it speaks for, the kinds
   and sources it is trusted for, and the ceiling its work may ever hold on this host. A signer
-  is identified by its **signer id**: `sha256:` and 64 lowercase hex digits over the key's
-  SPKI DER encoding. The id depends only on the key, works for every algorithm ikigai-sign
-  supports, and an operator can compute it with ordinary tools
-  (`openssl pkey -pubin -in key.pem -outform DER | sha256sum`).
+  is identified by its **signer id**: SHA-256, in 64 lowercase hex digits, over a
+  **canonical re-encoding** of the key, never over the PEM or DER the operator supplied. The
+  hashed bytes are `"ikigai-signer-id/1\n" ‖ algorithm ‖ "\n" ‖ raw key`, where `algorithm`
+  is ikigai-sign's name for it and `raw key` is:
+  - `Ed25519`: the 32-byte public key;
+  - `ES256`: the 65-byte uncompressed SEC1 point. An SPKI with a compressed point, or with
+    explicit curve parameters, is decoded and re-encoded, so one P-256 key has one id;
+  - `ML-DSA-65`: the FIPS 204 `pkEncode` bytes (ikigai-sign `src/lib.rs:241-252`);
+  - `Ed25519+ML-DSA-65`, the hybrid: the Ed25519 key's 32 bytes followed by the ML-DSA-65
+    key's bytes. That is the fixed order ikigai-sign puts in `sig:signer` (ikigai-sign
+    `src/lib.rs:254-270`), whatever order the two `PUBLIC KEY` blocks have in the PEM. So the
+    id covers both halves: two hybrid keys that share one half have different ids, and block
+    order cannot give one key two ids.
+
+  The id depends only on the key. An ordinary `openssl … | sha256sum` does not compute it,
+  so the host's command line gains `trust id <key file>` (follow-on item 4).
 - **Kind.** What a signed thing is: `bundle`, `script` or `arrangement`. A signer is trusted
   for a set of kinds, never for "anything".
 - **Source.** Where the host fetched the thing from. There are three source forms:
@@ -895,6 +907,12 @@ These are items to file once the decisions are made. None of them is code in thi
    and equality for `git:` repositories. **Recommendation:** the second, as defined under
    [Source matching](#source-matching). A raw prefix lets `…/ui-configs-evil` pass for
    `…/ui-configs`.
+16. **The signer's identity.** Options: (a) a fingerprint of the key, with a publisher name the
+   operator assigns in the entry; (b) the publisher's own claimed name; (c) a key IRI, as
+   `--code-signer` uses. **Recommendation:** (a). The fingerprint is over a canonical
+   re-encoding that includes the algorithm and both halves of a hybrid key. The publisher is
+   the operator's word, because a key cannot be trusted to name itself, and a key IRI can be
+   repointed by whoever can write it (ikigai-lisp `src/lib.rs:823-825`).
 9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
    defaults to empty, so trusting a publisher's authorship never also hands its work authority.
    The operator widens it scope by scope, in the same file, where the trust decision is made.
