@@ -572,6 +572,62 @@ with options and a recommendation; this document does not pick one silently.
   document needs an absolute path, because a `dir:` entry is canonicalized and compared.
   Decision 22 says how `~` is treated.
 
+### The case test
+
+"Holds a program" is a rule a verifier runs on the content bytes alone, before it reads the
+statement, the signature or the trust set. It runs nothing in the file and fetches nothing.
+
+**1. Bound the bytes.** The file is at most 32 MiB, core's `MAX_APPLICATION_BYTES` (ikigai-core
+`docs/design/application-document.md`, section 9), and valid UTF-8 with no byte-order mark.
+Otherwise it is refused, `InvalidArgument` on `content`.
+
+**2. Parse it to one graph, by its declared form.** The form comes from the source's media
+type or file extension, and a file that does not parse as that form is refused, never retried
+as another form.
+
+| Form | What is parsed | What runs |
+|---|---|---|
+| Outline | ikigai-ui's outline reader, to the same graph as the config's `as=turtle` transreption (ui-config note, section 1) | Nothing: a reader of data |
+| S-expression datum | Core's s-expression subset (section 7): lists, lowercase symbols, strings, integers, comments, depth at most `MAX_SEXPR_DEPTH` (64, section 9), then core's front end to the graph | Nothing: the subset has no reader macros, quote or evaluation |
+| Turtle | A Turtle parser, to triples | Nothing |
+| JSON-LD | JSON, then JSON-LD expansion with **inline contexts only**. A remote `@context` is refused, so nothing is fetched and no one but the file decides what its terms mean | Nothing |
+
+Every form is held to core's other bounds (section 9): at most 4,096 parts and 65,536 nodes.
+Exceeding one is a refusal, never a truncation.
+
+**3. Decide on the graph, by full IRIs.** The graph holds a program if it has any of these,
+compared as full IRIs after prefixes and contexts are expanded:
+
+- a node typed `app:Program` (core's program node, section 1);
+- a triple whose predicate is `app:programs`, `app:language`, `app:answers` or `app:source`;
+- a screen whose text is a Lisp screen rather than an outline or s-expression datum (the
+  Lisp screens ikigai-ui compiles, ikigai-ui `src/lib.rs:29-32`), named by the term ikigai-ui
+  publishes for it (follow-on item 11);
+- **any term in core's `app:` namespace or ikigai-ui's namespace that is not on the published
+  data-only list.** The test is an allow-list: a term the verifier does not know is treated
+  as a program.
+
+A graph that has none of these is data-only.
+
+**4. The edge cases.**
+
+- **An empty file, or one that is only comments or whitespace,** is not a ui-config: it has no
+  root. It is refused, `InvalidArgument` on `content`, in both cases and from every source.
+- **A Turtle or JSON-LD file with an `app:Application` root and no program** is data-only. Its
+  root makes it a valid core document, but under Decision 4 the case is decided by program or
+  no program, so it loads through the statement like any other data-only file.
+- **A file with more than one root, or none,** is refused, `InvalidArgument` on `content`.
+
+**Why a signer cannot move a program into the data-only case.** The test reads only the
+content bytes. The statement's domain line, its fields, and anything the signer controls
+outside the content are not inputs, so no choice of domain line or field changes the case. A
+choice of form does not either: all four forms are parsed to one graph and the same rule runs
+on it, by full IRI, so a prefix, an alias or a JSON-LD context cannot rename `app:Program`
+into something else, and a remote context that could mean one thing at check time and
+another at load time is refused. A new or misspelled term counts as a program, so a field the
+verifier does not know fails toward the draft. Finally, the host loads the graph it tested,
+from the same bytes, never a second fetch or a second parse with another reader.
+
 ### The signed package
 
 A source serves three files side by side, under one stem:
