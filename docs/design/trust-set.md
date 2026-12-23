@@ -307,8 +307,9 @@ is not `valid:` is the one not-accepted sentence.
 **One template, two argument sets.** `urn:iki:trust:check:kind:application` is the template
 `urn:iki:trust:check:kind:{kind}` with `{kind}` = `application`; it is one endpoint, not a
 second binding. The endpoint reads `{kind}` first and takes the argument set that value names:
-`application` takes `name`, `signer`, `algorithm`, `value`, `in` and `source`; `bundle`,
-`script` and `arrangement` take the statement set under
+`application` takes `name`, `signer`, `algorithm`, `value`, `in` and `source`; `script` takes
+the statement set (`name`, `statement`, `sig`, `source` and `digest`), `bundle` that set and
+`description`, and `arrangement` that set and `form`, as under
 [Verification](#verification-with-ikigai-signs-calls). An argument from the other set, or a
 missing one, is `InvalidArgument` on that argument, before the trust set is consulted.
 
@@ -705,8 +706,9 @@ preferred. When it gives neither, the file is refused the same way.
 **The form is signed.** The media type and the extension are chosen by whoever serves the
 file, not the signer, and one byte string can be valid in two forms with two different graphs.
 So an arrangement statement carries a `form` line (see [the exact grammar](#the-statement)),
-and after the signature verifies the check refuses a statement whose `form` differs from the
-form the case test parsed, `InvalidArgument` on `content`. A mirror therefore cannot make a
+the consumer passes the form its case test parsed to the check as the `form` argument (one of
+`outline`, `sexpr`, `turtle` or `jsonld`), and after the signature verifies the check refuses
+a statement whose `form` line differs from that argument, `InvalidArgument` on `form`. A mirror therefore cannot make a
 signed file load as a graph its signer never meant. For an application document the form needs
 no signing: core's signature is over the graph's version (section 4), so a different form that
 yields a different graph has a different version and its signature does not verify. An
@@ -864,11 +866,13 @@ set to their private key resource. That needs `urn:cap:sign` (ikigai-sign `src/l
 
 ## Verification, with ikigai-sign's calls
 
-`urn:iki:trust:check:kind:{kind}` takes five arguments for a script or an arrangement and six
-for a bundle: `name` (the name the consumer is loading the work under), `statement` (the
+`urn:iki:trust:check:kind:{kind}` takes five arguments for a script and six for a bundle or an
+arrangement: `name` (the name the consumer is loading the work under), `statement` (the
 bytes), `sig` (the graph), `source` (where the consumer fetched the content, see
 [Source matching](#source-matching)), `digest` (the content digest the consumer computed from
-the bytes it fetched) and, for a bundle only, `description` (the bundle description's bytes).
+the bytes it fetched); for a bundle only, `description` (the bundle description's bytes); and
+for an arrangement only, `form` (the written form the consumer's case test parsed the content
+as: `outline`, `sexpr`, `turtle` or `jsonld`).
 
 **The name is bound.** The statement signs `name`, and the check compares the statement's
 `name` line with the `name` argument after the signature verifies. A mismatch is refused, so a
@@ -1000,8 +1004,8 @@ goes to the host's log, which an operator reads.
    `digest` line, refuse with the digest-mismatch sentence. For a bundle, the check also
    takes `description` (the description bytes), hashes it, and compares the result with the
    `description` line before it parses anything in it. For an arrangement, the statement's
-   `form` line must equal the form the case test parsed, or the check refuses,
-   `InvalidArgument` on `content`.
+   `form` line must equal the `form` argument, the form the consumer's case test parsed, or the
+   check refuses, `InvalidArgument` on `form`.
 9. **Answer** the record described under [Resource map](#resource-map).
 
 Steps 1 to 3 run before any cryptography, so a malformed or mislabeled statement costs the
@@ -1052,7 +1056,7 @@ bundle, a script, an arrangement.
 | Name mismatch | `InvalidArgument` (`name`) | The package for {requested name} is signed for another name, so it cannot be loaded as {requested name}. |
 | Digest mismatch | `InvalidArgument` (`digest`) | {name} from {source} hashes to {actual}, not the {claimed} its statement signs. |
 | A name that fails its kind's grammar | `InvalidArgument` (`name`) | {name} is not a valid name for {kind}. |
-| An arrangement whose signed `form` is not the form it was parsed as | `InvalidArgument` (`content`) | {name} was signed as one written form and served as another, so it cannot be loaded. |
+| An arrangement whose signed `form` is not the `form` argument, the form it was parsed as | `InvalidArgument` (`form`) | {name} was signed as one written form and served as another, so it cannot be loaded. |
 | Description digest mismatch (bundle) | `InvalidArgument` (`description`) | The description for {name} hashes to {actual}, not the {claimed} its statement signs. |
 | A description field that disagrees with the statement (name, publisher or ceiling) | `InvalidArgument` (`description`) | The description for {name} says a different {field} from its signed statement, so it is refused. |
 | A source that is not https, or that carries userinfo | `InvalidArgument` (`source`) | {name} was fetched from a source this host never accepts: only https without a user name or password. |
@@ -1154,8 +1158,9 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
   cacheable as its key" (ikigai-sign `src/lib.rs:87-98`), so verdicts invalidate when the
   trust set changes and at no other time.
 - **The check's answer** is cacheable under the trust set's thread, keyed by every argument:
-  kind, name, statement, signature, source, digest and, for a bundle, description (for the
-  application check: signer, `in`, signature and source). Removing a signer cuts the thread, and the next check refuses.
+  kind, name, statement, signature, source, digest, for a bundle the description and for an
+  arrangement the form (for the application check: name, signer, algorithm, value, `in` and
+  source). Removing a signer cuts the thread, and the next check refuses.
 - **Refusals are not cached.** Core never caches a result built on `Denied`, because "a grant
   change has no thread" (ikigai-core `crates/ikigai-core/src/endpoint.rs:736-737`, `:743`).
   It caches another failure only when the endpoint answered it with a stated expiry, and
@@ -1252,7 +1257,8 @@ Tests the implementation would need, with names in this repository's style:
     roots is refused; an object IRI under `urn:script:` or `urn:lisp:` is a program; a lens with
     SPARQL text is a program; a theme value holding stylesheet text is refused; `owl:imports`
     is refused; a media type and an extension that disagree are refused; and a statement whose
-    `form` differs from the form parsed is refused after verification.
+    `form` line differs from the `form` argument is refused after verification,
+    `InvalidArgument` on `form`.
 17. `the_application_check_builds_one_graph_and_answers_one_value`: for a known and an unknown
     id, the graph the check passes to `urn:sign:verify` is byte-identical and has no
     `sig:signer`; an `in` that does not begin with `ikigai-application-v1` and a line feed, or
