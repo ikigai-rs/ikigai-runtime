@@ -190,12 +190,24 @@ segment boundary.
   trust-set entry may not carry a query or fragment, and a checked URL's query and fragment
   are not compared. In the path, percent-encoded unreserved characters are decoded,
   percent-encoding hex is uppercased, and dot segments are removed (RFC 3986, sections 6.2.2
-  and 5.2.4). A path that contains `%2F`, `%5C` or a `..` segment after decoding is refused.
-  Path case is kept: paths compare case-sensitively.
+  and 5.2.4). A path that contains `%2F`, `%5C` or a `..` segment after decoding is refused,
+  and so is a path with a raw backslash `\` or an empty segment (`//`), in an entry and in a
+  checked URL alike: some servers treat `\` as `/` and fold `//`, so either could reach a
+  file the comparison did not see. Path case is kept: paths compare case-sensitively.
+- **A `url:` entry's path end.** An entry's path is either empty, which means the whole origin,
+  or starts with `/` and does **not** end with `/`. An entry with a trailing `/`, including
+  a path of only `/`, is **refused** when the file is loaded, not stripped, so what the
+  operator wrote is exactly what is compared, and `https://example.org/a/` cannot quietly
+  become a different boundary from the one meant. On a check, a URL with an empty path is
+  compared as `/`.
 - **`dir:`.** An absolute path. An entry with a `.` or `..` segment, a doubled `/` or a
-  trailing `/` is refused when the file is loaded. A checked directory is resolved with the
-  platform's canonical path (symbolic links followed) before it is compared, so
-  `/srv/arrangements/../x` is compared as `/srv/x`.
+  trailing `/` is refused when the file is loaded. **The entry and the checked path are
+  canonicalized the same way**: each is resolved with the platform's canonical path
+  (symbolic links followed), the entry when the file is loaded and again on each check, the
+  checked path on each check. So `/srv/arrangements/../x` is compared as `/srv/x`, and an
+  entry under a symbolic link still matches: on macOS `/tmp` and `/var` are links into
+  `/private`, so an entry `dir:/tmp/ui` is compared as `/private/tmp/ui`, the form the checked
+  path takes. An entry whose directory does not exist matches nothing, and the host logs it.
 - **The segment boundary.** An entry matches a source when the normalized source equals the
   entry, or when it starts with the entry followed by `/`. So `url:https://example.org` does
   not match `https://example.org.evil.example/`, and `dir:/srv/arrangements` does not match
@@ -203,6 +215,13 @@ segment boundary.
 - **Redirects.** The consumer passes the URL the bytes finally came from, never the one it
   asked for. Every hop must be `https:`. A redirect to a URL outside the signer's sources is
   refused like any other source.
+- **A package of several files.** A signed package is up to four files (the content, a
+  bundle's description, the statement and its signature). The `source` passed to the check is
+  the final URL (or path, or repository and ref) of the **content** file. Every other file of
+  the package must have been fetched from the same place: for `url:`, the same final URL up
+  to and including its last `/`; for `dir:`, the same canonical directory; for `git:`, the
+  same repository, ref and directory. The consumer refuses a package whose files came from
+  different places before it calls the check, `InvalidArgument` on `source`.
 - **`git:`.** A `git:` source binds a repository, and may also bind a ref. The form is
   `git:{https repository URL}` or `git:{https repository URL}#{full ref name}`, such as
   `#refs/heads/main`. The repository URL is normalized as a `url:` is, with one trailing
