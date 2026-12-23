@@ -1180,6 +1180,32 @@ Tests the implementation would need, with names in this repository's style:
     between them makes the second check issue another.
 15. `refusal_sentences_name_the_refused_input_and_carry_no_markdown`: every sentence in the
     refusal table, rendered, contains the name or id it refuses and no backtick.
+16. `the_case_test_is_an_allow_list_over_every_namespace`: a data-only graph plus one triple
+    whose predicate is in a third namespace (`https://example.org/ns#run`) is a program; a
+    JSON-LD file with a remote `@context` is refused, `InvalidArgument` on `content`, and
+    nothing is fetched; an empty file, and one of only comments, is refused; a file with two
+    roots is refused; an object IRI under `urn:script:` or `urn:lisp:` is a program; a lens with
+    SPARQL text is a program; a theme value holding stylesheet text is refused; `owl:imports`
+    is refused; a media type and an extension that disagree are refused; and a statement whose
+    `form` differs from the form parsed is refused after verification.
+17. `the_application_check_builds_one_graph_and_answers_one_value`: for a known and an unknown
+    id, the graph the check passes to `urn:sign:verify` is byte-identical and has no
+    `sig:signer`; an `in` that does not begin with `ikigai-application-v1` and a line feed, or
+    whose name line differs from `name`, is `InvalidArgument` on `in` for both; statement
+    arguments sent to `kind:application` are `InvalidArgument`; and an unsigned, an
+    unknown-signer and a does-not-verify document each give the sender the same one flag value,
+    while the flag detail read with `urn:cap:trust:read` tells them apart.
+18. `an_application_documents_authority_ignores_the_signers_ceiling`: one document, published
+    once signed by a signer with an empty ceiling and once unsigned, gets core's meet (declared,
+    loader, host ceiling) both times, and removing the signer changes only the flag.
+19. `source_entries_are_refused_or_canonicalized_as_stated`: a `url:` entry with a trailing
+    `/` is refused when the file is loaded; a `\` and an empty `//` segment are refused in an
+    entry and in a checked URL; a `dir:` entry under a symbolic link (`/tmp/ui` on macOS)
+    matches the checked path under `/private/tmp/ui`; and a package whose content and statement
+    came from two places is refused, `InvalidArgument` on `source`, before the check.
+20. `a_script_named_daily_report_can_be_signed`: a script statement named `daily_report`
+    passes the name grammar and verifies; one named `eval` is `InvalidArgument` on `name`, as
+    a `name` argument and as a statement line alike.
 
 ## Migration
 
@@ -1209,8 +1235,9 @@ These are items to file once the decisions are made. None of them is code in thi
 
 1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids over the canonical re-encoding under [Names](#names).
 2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:signer` thread.
-3. Implement `urn:iki:trust:check:kind:{kind}` and the refusal table, with tests 1 to 8 and
-   13 to 15.
+3. Implement `urn:iki:trust:check:kind:{kind}`, including `kind:application`, and the refusal
+   table, with tests 1 to 8, 13 to 17, 19 and 20. Test 4 is written for the option Decision 8
+   takes. Test 16 also needs follow-on item 11's list, and test 18 is core's loader's.
 4. A host command line: `trust id`, `trust add`, `trust rotate`, `trust remove` and
    `trust list`, writing through the resources, never the file directly. `trust id <key file>`
    prints a key's signer id and needs no trust set.
