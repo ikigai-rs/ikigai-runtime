@@ -59,8 +59,11 @@ question: whose work does this host accept?
 
 If each consumer invents its own trust list, a host operator configures trust in three places,
 and the three verification paths drift. This document designs one trust set that a host
-configures, and one signed shape that all three kinds share. That gives one place to say whom
-the host trusts and one verification path.
+configures, and one place that decides whose signature counts for all three kinds. Bundles,
+scripts and data-only arrangements share one signed shape, the statement; an arrangement
+that holds a program keeps the identity and signed bytes core gave application documents
+(see [Two arrangement cases](#two-arrangement-cases)). That gives one place to say whom the
+host trusts and one verification path.
 
 ## What already exists
 
@@ -290,8 +293,9 @@ The key is inline. ikigai-lisp anchors trust on a key IRI and warns that "whoeve
 resource can swap the key" (ikigai-lisp `src/lib.rs:823-825`). Putting the key in the trust set
 itself means the only way to change a trusted key is to change the trust set. The host serves
 each key as `urn:iki:trust:signer:id:{id}:key`, a `urn:` IRI that ikigai-sign accepts
-(ikigai-sign `src/lib.rs:1960`), in the same way ikigai-embedded serves `urn:codekey:{file}`
-openly (ikigai-embedded `src/lib.rs:2159-2180`).
+(ikigai-sign `src/lib.rs:1960`). Unlike ikigai-embedded's `urn:codekey:{file}`
+(ikigai-embedded `src/lib.rs:2159-2180`), reading it needs `urn:cap:trust:read` (see
+[Capabilities](#capabilities)).
 
 **A host with no trust set accepts nothing on a signature alone.** If the file does not exist,
 the trust set is empty. Every check refuses as `Denied`, and the host logs this sentence:
@@ -745,8 +749,8 @@ These rules come from the existing decisions and hold for all three kinds.
 - **A signature never lets something skip a draft state.** A data-only arrangement has no
   draft state to skip. Under the 2026-12-22 decision it loads when a trusted signer signed it.
   Whether an arrangement is data-only is decided by the host inspecting its bytes, never by a
-  field the signer sets (see [Two arrangement cases](#two-arrangement-cases)). If it contains
-  a program, it is an application document and a draft, whatever any statement says.
+  field the signer sets (see [Two arrangement cases](#two-arrangement-cases)). If it holds a
+  program, it never loads through a statement, whatever any statement says.
 
 ## Capabilities
 
@@ -787,8 +791,8 @@ No action here needs `urn:cap:sign`. The host verifies and never signs.
 
 | Failure | What happens |
 |---|---|
-| The trust set file is missing | The trust set is empty. Everything signed-only is refused with the no-trust-set sentence. |
-| The file does not parse, has an unknown `format`, has two entries with one id, an id that does not match its key, or an unreadable key | The whole file is refused, and the host behaves as if it had no trust set, with a refusal naming the file and the first problem. A partly read trust set could trust a signer for less, or more, than the operator wrote. |
+| The trust set file is missing | The trust set is empty. Every check is refused. The caller sees only the not-accepted sentence; the no-trust-set sentence goes to the host's log. |
+| The file does not parse, has an unknown `format`, has two entries with one id, an id that does not match its key, or an unreadable key | The whole file is refused. New checks are refused with the not-accepted sentence, as if there were no trust set; the log, not the caller, names the file and the first problem. Work already loaded keeps the last good set and is not rechecked until the file parses again (Decision 16). A partly read trust set could trust a signer for less, or more, than the operator wrote. |
 | `urn:sign:verify` is not mounted | The kernel answers `Unresolved` for the verify request. Like every `Err` after the trust set is consulted, the caller sees only the not-accepted sentence, and the host logs the cause. Nothing is accepted. A host that configures a trust set must mount `ikigai_sign::space()`. |
 | A source serves different bytes from the ones signed | The digest mismatch refusal. Nothing is compiled, loaded or stored. |
 | A signer's private key leaks | The operator removes the entry. Everything loaded on its signature alone is unloaded (Decision 5). Drafts it vouched for remain drafts, and anything a person published stays published, with the signer recorded so it can be found. There is no revocation beyond the host's own set; that is out of scope. |
@@ -822,14 +826,18 @@ The test this spike adds:
 Tests the implementation would need, with names in this repository's style:
 
 1. `no_trust_set_refuses_every_signed_only_kind`: for each kind, with no file, the check is
-   `Denied` and the sentence names the path.
+   `Denied` with the not-accepted sentence, the same answer an unknown signer gets, and the
+   host's log, not the answer, names the path.
 2. `an_unreadable_trust_set_is_no_trust_set`: a file with one good and one broken entry
-   refuses work signed by the good entry.
+   refuses new work signed by the good entry, with the not-accepted sentence; and work that was
+   loaded under the last good set before the file broke stays loaded and is not rechecked.
 3. `a_statement_for_one_kind_is_refused_as_another`: a valid script statement, checked as a
    bundle, is `InvalidArgument`, and the same statement with its domain line edited fails
    verification.
-4. `an_unknown_signer_is_refused_before_any_verify`: the verify endpoint is replaced with a
-   counter, and the count stays at zero.
+4. `an_unknown_signer_answers_as_a_known_one_with_a_bad_signature`: the verify endpoint is
+   wrapped with a counter. For each `sig:algorithm` and each kind of junk `sig:value`, an
+   unknown id and a known id give the same class and the same sentence, and each check counts
+   exactly one verify (the decoy for the unknown id).
 5. `a_signer_is_trusted_only_for_its_kinds_and_sources`: a table of kind and source pairs,
    including `…/ui-configs-evil`, `https://example.org.evil.example/`,
    `/srv/arrangements-staging`, `/srv/arrangements/../x`, userinfo, a redirect and a ref.
@@ -881,12 +889,13 @@ These are items to file once the decisions are made. None of them is code in thi
 
 **The trust set itself** (where it lives is Decision 1):
 
-1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids from SPKI DER.
+1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids over the canonical re-encoding under [Names](#names).
 2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:signer` thread.
 3. Implement `urn:iki:trust:check:kind:{kind}` and the refusal table, with tests 1 to 8 and
    13 to 15.
-4. A host command line: `trust add`, `trust rotate`, `trust remove` and `trust list`, writing
-   through the resources, never the file directly.
+4. A host command line: `trust id`, `trust add`, `trust rotate`, `trust remove` and
+   `trust list`, writing through the resources, never the file directly. `trust id <key file>`
+   prints a key's signer id and needs no trust set.
 
 **ikigai-runtime (bundles, R3c):**
 
