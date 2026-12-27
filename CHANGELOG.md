@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **fs exclusions placed through links that do not resolve yet** (ledger #4437, follow-up to
+  PR 25). An exclusion's path is resolved through the host's links when the plan is applied.
+  When a link in it DANGLES (`<jail>/current -> releases/v2` before `v2` exists), the path is
+  now resolved through the link's target as written, so `fs:read:-<jail>/current/secret` binds
+  `releases/v2/secret` and a preopen of `<jail>/releases` that could hold it is refused, as
+  ikigai-fs refuses the read once `v2` is made. When a link's target cannot be placed at all (a
+  loop, more than 40 links, a target that cannot be read), every preopen the exclusion's verb
+  binds is refused, with a sentence naming the exclusion and the link. Upgrade: no persisted
+  state; a grant set that was served with such an exclusion is now refused.
+
+- **Breaking: `WasiPlan` and `NetAccess` are `#[non_exhaustive]`** (ikigai-runtime). A field
+  added later is then a patch, not a minor. Code outside the crate can no longer build either
+  with a struct literal or destructure it exhaustively; build a plan with `wasi_plan` and a
+  default `NetAccess` with `NetAccess::default()`, and read or change the public fields as
+  before. Since 0.5.0 is published, this makes the next release 0.6.0; the version is not
+  moved here, the release decides it.
+
+- **Tests that held without their fix**: the caseless comparison of a missing exclusion now
+  differs in case at the preopen's own depth (and is tested with nothing on disk, so it runs on
+  every volume); the tied net exclusion's plan is unwrapped rather than skipped when refused;
+  the on-disk name lookup has a test that runs on Linux.
+
 - **Design: one trust set and one signed shape** (ledger #5197). `docs/design/trust-set.md`
   designs the host's one trust set and the signed statement that bundles, scripts and UI
   arrangements share. Nothing is built; one new loader test pins that an artifact digest is

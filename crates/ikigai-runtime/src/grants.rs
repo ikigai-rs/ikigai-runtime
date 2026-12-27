@@ -86,7 +86,11 @@ pub enum RandomAccess {
 }
 
 /// The network access a run is granted (R-D3).
+///
+/// Built by [`wasi_plan`] (or `NetAccess::default()`); `#[non_exhaustive]`, so a field added later
+/// is not a breaking change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NetAccess {
     /// `<ip>:<port>` literals admitted at the socket layer (raw TCP/UDP).
     pub ip_rules: Vec<String>,
@@ -127,7 +131,10 @@ impl FsDeny {
 }
 
 /// The WASI context a run is allowed, derived purely from its grants.
+///
+/// Built by [`wasi_plan`]; `#[non_exhaustive]`, so a field added later is not a breaking change.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WasiPlan {
     pub fs: Vec<FsPreopen>,
     /// The `fs` exclusions the run holds whose path is a plain absolute host path. The plan
