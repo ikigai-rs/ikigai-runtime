@@ -917,6 +917,57 @@ mod tests {
         assert!(apart.is_ok(), "{apart:?}");
     }
 
+    /// An `fs` exclusion spelled through a link that DANGLES when the plan is applied
+    /// (`current -> releases/v2`, `v2` not yet created): the guest could create `v2/secret` in
+    /// its preopen and read it, while ikigai-fs, which resolves the exclusion on every request,
+    /// would refuse that read. The preopen that could hold the link's target is refused.
+    #[cfg(unix)]
+    #[test]
+    fn an_fs_exclusion_spelled_through_a_dangling_link_refuses_the_preopen() {
+        let base = std::env::temp_dir().join(format!(
+            "ikigai-runtime-deny-dangling-{}",
+            std::process::id()
+        ));
+        let root = std::fs::canonicalize({
+            std::fs::create_dir_all(base.join("jail")).unwrap();
+            base.join("jail")
+        })
+        .unwrap();
+        std::fs::create_dir_all(root.join("releases")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        // A relative target, and an absolute one, neither existing yet.
+        std::os::unix::fs::symlink("releases/v2", root.join("current")).unwrap();
+        std::os::unix::fs::symlink(root.join("releases").join("v3"), root.join("next")).unwrap();
+        let spelled = check_jail_root_path(&root).unwrap();
+        let mut outcomes = Vec::new();
+        for (link, target) in [
+            ("current", "/releases/v2/secret"),
+            ("next", "/releases/v3/secret"),
+        ] {
+            // A read-write grant: the guest can create the link's target inside its preopen.
+            let read_write = |dir: &str| {
+                ["read", "write", "delete"].map(|verb| format!("urn:cap:fs:{verb}:{spelled}/{dir}"))
+            };
+            let exclusion = format!("urn:cap:fs:read:-{spelled}/{link}/secret");
+            let with = |dir: &str| {
+                let mut scopes = read_write(dir).to_vec();
+                scopes.push(exclusion.clone());
+                serve(&scopes, &root)
+            };
+            let outcome = with("releases");
+            // The same exclusion beside a preopen its link's target cannot fall in changes
+            // nothing.
+            let apart = with("other");
+            outcomes.push((exclusion, target, outcome, apart));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        for (exclusion, target, outcome, apart) in outcomes {
+            let err = outcome.expect_err("the preopen of `releases` could hold the link's target");
+            assert!(err.contains(&exclusion) && err.contains(target), "{err}");
+            assert!(apart.is_ok(), "{apart:?}");
+        }
+    }
+
     /// macOS's case-insensitive APFS only: an `fs` exclusion spelled in another case names the
     /// same directory on disk, and ikigai-fs maps a deny to its on-disk names.
     #[cfg(target_os = "macos")]
