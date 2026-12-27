@@ -272,8 +272,9 @@ fn canonical_root(root: &Path) -> Option<PathBuf> {
 /// prefix resolved through the host's links (`current/secret` binds `releases/v2/secret`),
 /// against the canonical root. An exclusion naming the root or an ancestor of it answers `[]`
 /// only when it names the root itself; an ancestor covers the jail less specifically than any
-/// grant inside it, so it binds no preopen.
-fn deny_names_in_jail(deny: &str, root: &Path) -> Vec<Vec<String>> {
+/// grant inside it, so it binds no preopen. `Err(link)` when its resolution stops at a link
+/// whose target cannot be placed ([`resolve_host_path`]): it could bind any name.
+fn deny_names_in_jail(deny: &str, root: &Path) -> Result<Vec<Vec<String>>, PathBuf> {
     let segments = |path: &str| -> Vec<String> {
         path.split('/')
             .filter(|s| !s.is_empty())
@@ -297,7 +298,8 @@ fn deny_names_in_jail(deny: &str, root: &Path) -> Vec<Vec<String>> {
         .iter()
         .filter_map(|r| scope.strip_prefix(r.as_slice()).map(<[String]>::to_vec))
         .collect();
-    if let (Some(canonical), Some(resolved)) = (&canonical, resolve_host_path(Path::new(deny))) {
+    let resolved = resolve_host_path(Path::new(deny))?;
+    if let (Some(canonical), Some(resolved)) = (&canonical, resolved) {
         if let Ok(resolved) = check_jail_root_path(&resolved).or_else(|_| {
             // The resolved path may be `/` itself, which is no jail root but is a path.
             (resolved == Path::new("/"))
@@ -312,27 +314,64 @@ fn deny_names_in_jail(deny: &str, root: &Path) -> Vec<Vec<String>> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
+/// How many links [`resolve_host_path`] follows before it gives up, as `SYMLOOP_MAX` does.
+const LINK_HOPS: usize = 40;
+
 /// A host path with its longest existing prefix resolved through every link, and the rest
-/// appended as written (ikigai-fs's `resolve_host_path`).
-fn resolve_host_path(path: &Path) -> Option<PathBuf> {
-    let mut existing = path.to_path_buf();
-    let mut rest: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        // ambient: fs: resolves an fs EXCLUSION's path through the host's links (never to open it), so an exclusion spelled through a link binds the directory it leads to
-        #[allow(clippy::disallowed_methods)]
-        let resolved = std::fs::canonicalize(&existing);
-        if let Ok(mut resolved) = resolved {
-            resolved.extend(rest.iter().rev());
-            return Some(resolved);
-        }
-        rest.push(existing.file_name()?.to_os_string());
-        if !existing.pop() {
-            return None;
-        }
+/// appended as written (ikigai-fs's `resolve_host_path`). Where the walk back to an existing
+/// prefix passes a link (one that DANGLES: its target does not exist yet), the link's target is
+/// followed as written and resolved in turn, so `current/secret` with `current -> releases/v2`
+/// binds `releases/v2/secret` before `v2` exists, as ikigai-fs binds it once `v2` is made.
+/// `Err(link)` when a link's target cannot be placed (a loop, more than [`LINK_HOPS`] links, a
+/// target that cannot be read or climbs out of a missing name): the path the exclusion names
+/// is then unknown. `Ok(None)` when no prefix exists at all.
+fn resolve_host_path(path: &Path) -> Result<Option<PathBuf>, PathBuf> {
+    let mut path = path.to_path_buf();
+    let mut followed: Option<PathBuf> = None;
+    for _ in 0..=LINK_HOPS {
+        let mut existing = path.clone();
+        let mut rest: Vec<std::ffi::OsString> = Vec::new();
+        let next = loop {
+            // ambient: fs: resolves an fs EXCLUSION's path through the host's links (never to open it), so an exclusion spelled through a link binds the directory it leads to
+            #[allow(clippy::disallowed_methods)]
+            let resolved = std::fs::canonicalize(&existing);
+            if let Ok(mut resolved) = resolved {
+                resolved.extend(rest.iter().rev());
+                return Ok(Some(resolved));
+            }
+            // ambient: fs: reads the link bit, and a link's target, of an fs EXCLUSION's component that does not resolve, so an exclusion spelled through a dangling link binds the path it leads to
+            #[allow(clippy::disallowed_methods)]
+            let link = std::fs::symlink_metadata(&existing)
+                .is_ok_and(|meta| meta.file_type().is_symlink());
+            if link {
+                let link_at = existing.clone();
+                followed.get_or_insert_with(|| link_at.clone());
+                // ambient: fs: see above; the target is read as text, never opened
+                #[allow(clippy::disallowed_methods)]
+                let target = std::fs::read_link(&existing).map_err(|_| link_at.clone())?;
+                let mut next = match existing.parent() {
+                    Some(parent) => parent.join(target),
+                    None => target,
+                };
+                next.extend(rest.iter().rev());
+                break next;
+            }
+            let Some(name) = existing.file_name() else {
+                // A name that climbs (`..`) out of a missing one: a link's target spelled so is
+                // not placed, and is unknown; an exclusion is never spelled so.
+                return followed.map_or(Ok(None), Err);
+            };
+            rest.push(name.to_os_string());
+            if !existing.pop() {
+                return followed.map_or(Ok(None), Err);
+            }
+        };
+        path = next;
     }
+    Err(followed.unwrap_or(path))
 }
 
 /// Names below `root` in their on-disk spelling, as far as they exist without passing a link;
@@ -381,21 +420,34 @@ fn caseless_eq(a: &str, b: &str) -> bool {
     a == b || a.to_lowercase() == b.to_lowercase()
 }
 
+/// Why a preopen would serve an exclusion.
+enum Binding {
+    /// The names below the jail root it binds, at or under the preopen.
+    Names(String),
+    /// It is spelled through this link, whose target cannot be placed: any preopen could hold it.
+    UnplacedLink(PathBuf),
+}
+
 /// The first exclusion a preopen at `preopen` (names below the jail root) would serve, with the
 /// names it binds: one whose mapped names are the preopen's or under them, compared by on-disk
-/// name where the exclusion exists and without case where it does not, as ikigai-fs compares.
+/// name where the exclusion exists and without case where it does not, as ikigai-fs compares;
+/// or one spelled through a link whose target cannot be placed.
 fn deny_inside<'a>(
     plan: &'a WasiPlan,
     access: FsAccess,
     preopen: &[String],
     root: &Path,
-) -> Option<(&'a ikigai_runtime::grants::FsDeny, String)> {
+) -> Option<(&'a ikigai_runtime::grants::FsDeny, Binding)> {
     let (preopen, _) = on_disk_names(root, preopen);
     plan.fs_denies
         .iter()
         .filter(|deny| deny.bound_by(access))
         .find_map(|deny| {
-            deny_names_in_jail(&deny.host_path, root)
+            let names = match deny_names_in_jail(&deny.host_path, root) {
+                Ok(names) => names,
+                Err(link) => return Some((deny, Binding::UnplacedLink(link))),
+            };
+            names
                 .into_iter()
                 .find_map(|names| {
                     let (names, on_disk) = on_disk_names(root, &names);
@@ -409,7 +461,7 @@ fn deny_inside<'a>(
                         });
                     inside.then(|| format!("/{}", names.join("/")))
                 })
-                .map(|names| (deny, names))
+                .map(|names| (deny, Binding::Names(names)))
         })
 }
 
@@ -488,13 +540,26 @@ pub fn apply_plan(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        if let Some((deny, bound)) = deny_inside(plan, preopen.access, &names, root) {
-            return Err(refuse(format!(
-                "the exclusion {} binds `{bound}` below the jail root, at or under this \
-                 preopen (`{guest}`), and a WASI preopen cannot exclude a path inside it; the \
-                 grant is refused rather than widened",
-                deny.scope
-            )));
+        match deny_inside(plan, preopen.access, &names, root) {
+            Some((deny, Binding::Names(bound))) => {
+                return Err(refuse(format!(
+                    "the exclusion {} binds `{bound}` below the jail root, at or under this \
+                     preopen (`{guest}`), and a WASI preopen cannot exclude a path inside it; \
+                     the grant is refused rather than widened",
+                    deny.scope
+                )))
+            }
+            Some((deny, Binding::UnplacedLink(link))) => {
+                return Err(refuse(format!(
+                    "the exclusion {} is spelled through the symbolic link `{}`, whose target \
+                     cannot be resolved, so this preopen (`{guest}`) could hold the path it \
+                     names, and a WASI preopen cannot exclude a path inside it; the grant is \
+                     refused rather than widened",
+                    deny.scope,
+                    link.display()
+                )))
+            }
+            None => {}
         }
         let perms = match preopen.access {
             FsAccess::ReadOnly => FsPerms::ReadOnly,
@@ -771,15 +836,15 @@ mod tests {
                 !ikigai_http::net_allows_port(&cap, "10.0.0.5", Some(port), "/"),
                 "ikigai-http refuses 10.0.0.5:{port} under {scopes:?}"
             );
-            let plan = ikigai_runtime::wasi_plan(&ikigai_runtime::Grants::from_capability(&cap));
-            if let Ok(plan) = plan {
-                let at: SocketAddr = format!("10.0.0.5:{port}").parse().unwrap();
-                assert!(
-                    !socket_admits(&plan.net, at, SocketAddrUse::TcpConnect),
-                    "the socket admits {at}, which {scopes:?} excludes; plan.net = {:?}",
-                    plan.net
-                );
-            }
+            // Both plans are served: a refused plan would assert nothing about the socket.
+            let plan = ikigai_runtime::wasi_plan(&ikigai_runtime::Grants::from_capability(&cap))
+                .unwrap_or_else(|e| panic!("the plan for {scopes:?} is refused: {e}"));
+            let at: SocketAddr = format!("10.0.0.5:{port}").parse().unwrap();
+            assert!(
+                !socket_admits(&plan.net, at, SocketAddrUse::TcpConnect),
+                "the socket admits {at}, which {scopes:?} excludes; plan.net = {:?}",
+                plan.net
+            );
         }
         // The rest of the address is still served.
         let net = plan_of(&["urn:cap:net:10.0.0.5", "urn:cap:net:-10.0.0.5:22"]).net;
@@ -992,25 +1057,105 @@ mod tests {
     }
 
     /// An exclusion naming something not on disk is compared without case, as ikigai-fs does:
-    /// the volume's rules for a name that does not exist yet are unknowable.
+    /// the volume's rules for a name that does not exist yet are unknowable. The name differing
+    /// in case (`Later` for the preopen `later`) is AT the preopen's depth, so `wasi_plan`'s own
+    /// prefix check does not refuse it, and on a volume that keeps case only the caseless
+    /// comparison can.
     #[cfg(unix)]
     #[test]
     fn an_fs_exclusion_of_a_missing_path_is_compared_without_case() {
         let base =
             std::env::temp_dir().join(format!("ikigai-runtime-deny-case-{}", std::process::id()));
-        std::fs::create_dir_all(base.join("ws")).unwrap();
+        std::fs::create_dir_all(base.join("later")).unwrap();
         let root = std::fs::canonicalize(&base).unwrap();
         let spelled = check_jail_root_path(&root).unwrap();
-        // `ws` exists, so it is compared by its on-disk name; `Later` does not, so any case.
-        let outcome = serve(
-            &[
-                format!("urn:cap:fs:read:{spelled}/ws"),
-                format!("urn:cap:fs:read:-{spelled}/ws/Later"),
-            ],
-            &root,
-        );
+        let scopes = [
+            format!("urn:cap:fs:read:{spelled}/later"),
+            format!("urn:cap:fs:read:-{spelled}/Later/x"),
+        ];
+        let plan = ikigai_runtime::wasi_plan(&ikigai_runtime::Grants::from_scopes(scopes.clone()));
+        let outcome = serve(&scopes, &root);
         let _ = std::fs::remove_dir_all(&base);
-        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(plan.is_ok(), "the plan alone refuses it: {plan:?}");
+        let err = outcome.expect_err("`Later/x` may be `later/x` on a volume that folds case");
+        assert!(err.contains(&scopes[1]), "{err}");
+    }
+
+    /// The caseless comparison itself, with nothing on disk, so it runs the same on every
+    /// volume: a missing exclusion is placed under a missing preopen spelled in another case.
+    #[test]
+    fn a_missing_exclusion_and_preopen_are_compared_without_case() {
+        let root =
+            std::env::temp_dir().join(format!("ikigai-runtime-caseless-{}", std::process::id()));
+        let spelled = check_jail_root_path(&root).unwrap();
+        let plan = plan_of(&[
+            &format!("urn:cap:fs:read:{spelled}/later"),
+            &format!("urn:cap:fs:read:-{spelled}/LATER/x"),
+        ]);
+        let preopen = ["later".to_string()];
+        match deny_inside(&plan, FsAccess::ReadOnly, &preopen, &root) {
+            Some((deny, Binding::Names(names))) => {
+                assert_eq!(deny.scope, format!("urn:cap:fs:read:-{spelled}/LATER/x"));
+                assert_eq!(names, "/LATER/x");
+            }
+            _ => panic!("`LATER/x` is not compared without case"),
+        }
+        let apart = ["sooner".to_string()];
+        assert!(deny_inside(&plan, FsAccess::ReadOnly, &apart, &root).is_none());
+    }
+
+    /// The on-disk name lookup, on any unix volume: names that exist are answered as listed and
+    /// counted, the walk stops at a missing name and at a link, and the rest is kept as written.
+    /// On a volume that folds case it also answers the listed spelling of another case.
+    #[cfg(unix)]
+    #[test]
+    fn on_disk_names_answers_the_listed_names_up_to_a_missing_name_or_a_link() {
+        let base =
+            std::env::temp_dir().join(format!("ikigai-runtime-on-disk-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("ws").join("Secret")).unwrap();
+        std::os::unix::fs::symlink("Secret", base.join("ws").join("link")).unwrap();
+        let root = std::fs::canonicalize(&base).unwrap();
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let present = on_disk_names(&root, &names(&["ws", "Secret", "missing", "x"]));
+        let through_link = on_disk_names(&root, &names(&["ws", "link", "x"]));
+        let folds = std::fs::symlink_metadata(root.join("WS")).is_ok();
+        let other_case = on_disk_names(&root, &names(&["WS", "secret", "Missing"]));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(present, (names(&["ws", "Secret", "missing", "x"]), 2));
+        assert_eq!(through_link, (names(&["ws", "link", "x"]), 1));
+        if folds {
+            assert_eq!(other_case, (names(&["ws", "Secret", "Missing"]), 2));
+        } else {
+            assert_eq!(other_case, (names(&["WS", "secret", "Missing"]), 0));
+        }
+    }
+
+    /// An exclusion spelled through a link whose target cannot be placed (two links naming each
+    /// other) could name any path: every preopen it binds is refused, naming the exclusion and
+    /// the link.
+    #[cfg(unix)]
+    #[test]
+    fn an_fs_exclusion_spelled_through_a_link_loop_refuses_the_preopen() {
+        let base =
+            std::env::temp_dir().join(format!("ikigai-runtime-deny-loop-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("ws")).unwrap();
+        let root = std::fs::canonicalize(&base).unwrap();
+        std::os::unix::fs::symlink("b", root.join("a")).unwrap();
+        std::os::unix::fs::symlink("a", root.join("b")).unwrap();
+        let spelled = check_jail_root_path(&root).unwrap();
+        let scopes = [
+            format!("urn:cap:fs:read:{spelled}/ws"),
+            format!("urn:cap:fs:read:-{spelled}/a/secret"),
+        ];
+        let outcome = serve(&scopes, &root);
+        let alone = serve(&scopes[..1], &root);
+        let _ = std::fs::remove_dir_all(&base);
+        let err = outcome.expect_err("the link's target is unknown, so `ws` could hold it");
+        assert!(
+            err.contains(&scopes[1]) && err.contains("symbolic link"),
+            "{err}"
+        );
+        assert!(alone.is_ok(), "{alone:?}");
     }
 
     /// The directory `place` answers is the granted one even when a component is missing: never
