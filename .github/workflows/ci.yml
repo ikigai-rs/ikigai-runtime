@@ -76,3 +76,4 @@ jobs:
         run: cargo clippy -p ikigai-runtime-wasmtime --all-targets --features js-fixtures -- -D warnings
       - name: test (js-fixtures)
         run: cargo test -p ikigai-runtime-wasmtime --features js-fixtures --test js_handler --test js_bindings
+# Scratch, never merged (ledger #4908).
