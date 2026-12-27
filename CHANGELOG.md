@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Design: one trust set and one signed shape** (ledger #5197). `docs/design/trust-set.md`
+  designs the host's one trust set and the signed statement that bundles, scripts and UI
+  arrangements share. Nothing is built; one new loader test pins that an artifact digest is
+  `blake3:` and lowercase hex, compared as written.
+
 - **heapless and atomic-polyfill leave the graph** (ledger #4910). The lock moves to
   `ikigai-module` 0.8.1, which takes postcard without its default features, so heapless 0.7.17
   (RUSTSEC-2026-0574 to -0582) and atomic-polyfill 1.0.3 (RUSTSEC-2023-0089) are no longer
