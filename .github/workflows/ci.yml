@@ -13,7 +13,7 @@ jobs:
   # `jail-fixtures` feature path is NOT covered here — it needs the wasm targets installed, which
   # the shared workflow does not do — so it has its own job below.
   ci:
-    uses: ikigai-rs/.github/.github/workflows/rust.yml@main
+    uses: ikigai-rs/.github/.github/workflows/rust.yml@wasm-lib-feature-spelling
     with:
       wasm-lib: true
       wasm-packages: ikigai-runtime
