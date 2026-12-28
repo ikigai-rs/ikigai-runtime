@@ -21,6 +21,12 @@
   compiled again once; they are never read again and are not removed automatically, so a host
   may delete them.
 
+- **WASI HTTP Content-Type on GET and HEAD** (ledger #5336). The bridge now sends the
+  guest’s header through the declared `headers` argument instead of the undeclared
+  `content_type` argument. This preserves the header and remains compatible with kernels that
+  refuse undeclared arguments; POST and PUT keep their existing mapping. No configuration or
+  persisted state needs migration.
+
 - **fs exclusions placed through links that do not resolve yet** (ledger #4437, follow-up to
   PR 25). An exclusion's path is resolved through the host's links when the plan is applied.
   When a link in it DANGLES (`<jail>/current -> releases/v2` before `v2` exists), the path is
