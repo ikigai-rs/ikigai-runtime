@@ -1,7 +1,9 @@
 # One trust set and one signed shape for bundles, scripts and UI arrangements
 
-Status: design spike (ledger #5197), 2026-12-22. Nothing here is built. The only code that comes
-with this document is one test that pins a fact the design relies on (see
+Status: decided, not built. Written as a design spike (ledger #5197) on 2026-12-22; every
+decision in it is made (see [Decisions](#decisions-for-brian)): four by the owner on
+2026-12-22, the other twenty-one by the owner on 2026-12-27. Nothing here is built. The only
+code that comes with this document is one test that pins a fact the design relies on (see
 [Tests](#tests-that-would-prove-it)).
 
 ## Contents
@@ -51,13 +53,14 @@ question: whose work does this host accept?
    arrives signed from elsewhere yet, and "signed elevation" is listed as not in this version
    (ikigai-script `README.md:551-556`, "Not in this version").
 3. **UI arrangements** (decided 2026-12-22, not built). An arrangement is a named set of
-   screens, slots, flows and setting defaults that a host loads from a directory, a URL or a
-   git repository. A data-only arrangement loads when a signer the host trusts signed it. An
-   arrangement that contains a program is an application document. It lands as a draft, and a
-   person publishes it. Core has already decided how an application document is identified
-   and signed (ikigai-core `docs/design/application-document.md`, decisions 3 and 4 and
-   sections 4, 5 and 11). This design keeps that unchanged. See
-   [Two arrangement cases](#two-arrangement-cases).
+   screens, slots, flows and setting defaults that a host loads from a directory, a URL or a git
+   repository. A data-only arrangement loads when a signer the host trusts signed it. An
+   arrangement that contains a program and is written under core's `app:Application` root is an
+   application document. It lands as a draft, and a person publishes it. A ui-config that holds
+   a program and is not written under core's root is refused, not landed as a draft. Core has
+   already decided how an application document is identified and signed (ikigai-core
+   `docs/design/application-document.md`, decisions 3 and 4 and sections 4, 5 and 11). This
+   design keeps that unchanged. See [Two arrangement cases](#two-arrangement-cases).
 
 If each consumer invents its own trust list, a host operator configures trust in three places,
 and the three verification paths drift. This document designs one trust set that a host
@@ -252,14 +255,17 @@ atom (Decision 25). A template does not stop a value at a colon: in
 core a final `{var}` captures the remainder (ikigai-core `src/grammar.rs:102-105`). So each
 endpoint validates its own key value: `{id}` must be `sha256-` and 64 lowercase hex digits,
 `{kind}` one of the kinds under [Names](#names), `{digest}` `sha256-` and 64 lowercase hex
-digits, `{name}` the kind's name grammar. Any other value is `NotFound`, so
+digits, `{name}` the kind's name grammar, `{algorithm}` one of the four lowercase ids under
+the decoy's row below. Any other value is `NotFound`, so
 `urn:iki:trust:signer:id:x:key` names nothing. The statement sits under the trust type because it exists only for the
 trust check. Content digests inside a statement (`blake3:…`, `sha256:…`) are values, not
 names, and keep the spelling their crates give them.
 
-`urn:iki:publisher:name:{name}` is an identifier, not a resource. The operator assigns it in
-a signer entry, `{name}` follows the format 1 rule for bundle and arrangement names under
-[Verification](#verification-with-ikigai-signs-calls), and format 1 serves nothing under it.
+`urn:iki:principal:name:{name}` is an identifier, not a resource: the principal a signer speaks
+for, the same IRI the ui-config note's `trust` list names (Decision 21). The operator assigns it
+in a signer entry's `publisher` field, `{name}` follows the format 1 rule for bundle and
+arrangement names under [Verification](#verification-with-ikigai-signs-calls), and format 1
+serves nothing under it.
 
 **The operator's capabilities are never anyone else's.** `urn:cap:trust:write`,
 `urn:cap:trust:delete` and `urn:cap:bundle:install` belong to the operator. The host strips
@@ -272,18 +278,17 @@ them in its `ceiling` is refused when it is loaded.
 |---|---|---|---|
 | `urn:iki:trust:signer:id:{id}` | One signer entry: its key, publisher, kinds, sources, ceiling and optional `replaces`. | Atom, holds state | Source, Sink (add or update), Delete (remove) |
 | `urn:iki:trust:key:signer:{id}` | That signer's public key as SPKI PEM, served from the entry so it can be passed to `urn:sign:verify` as `key=`. | Composition: a view of the signer atom | Source |
-| `urn:iki:trust:decoy:algorithm:{algorithm}` | The decoy public key for one algorithm, never trusted, whose private half was discarded; read by the check for an absent id (step 4). Format 1 serves `ed25519` only. | Atom, holds state (`<config home>/trust-decoy.pem`) | Source |
+| `urn:iki:trust:decoy:algorithm:{algorithm}` | The decoy public key for one algorithm, never trusted, whose private half was discarded; read by the check for an absent id (step 4). `{algorithm}` is ikigai-sign's algorithm id in lowercase ASCII, a fixed map: `Ed25519` is `ed25519`, `ES256` is `es256`, `ML-DSA-65` is `ml-dsa-65`, and the hybrid `Ed25519+ML-DSA-65` is `ed25519+ml-dsa-65`. Until ikigai-sign ships the mode Decision 8 (c) needs, the host serves `ed25519` only; then it serves one per algorithm. | Atom, holds state (`<config home>/trust-decoy.pem`) | Source |
 | `urn:runtime:bundle:name:{name}` | One bundle the operator declared to run here: its source, and optionally a pinned statement digest. Under the `urn:runtime:bundle:` type this repository already reserves and seals, so no loaded module can answer for it (`crates/ikigai-runtime/src/space.rs:46-50`). | Atom, holds state | Source, Sink (declare), Delete |
 | `urn:iki:trust:signer` | The whole trust set, as the bare type: the list of signer ids, and the set's version, a digest over the file's bytes. | Composition over the signer atoms | Source |
 | `urn:iki:trust:signer:kind:{kind}` | The signers trusted for one kind. | Composition: a filter of `urn:iki:trust:signer` | Source |
 | `urn:iki:trust:statement:digest:{digest}` | One signed statement, named by `sha256-` and the hex SHA-256 of its bytes, the digest ikigai-sign puts in `sig:contentHash` (there spelled `sha256:`). Write-once. | Atom, holds content | Source, Sink (write-once) |
-| `urn:iki:trust:check:kind:{kind}` | The one verification action for the kinds that load through a statement (`bundle`, `script`, `arrangement`): given a name, a statement, its signature, the source and the content digest the consumer computed (and for a bundle the description), it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
-| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `name` (the document's `app:name`), `signer`, `algorithm` and `value` (the three fields of core's `app:Signature` node, as the document carries them; the check maps `ed25519` to ikigai-sign's `Ed25519` and gives any other `algorithm` the not-accepted sentence), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document) and `source`. The check builds ikigai-sign's graph itself (see below). The same steps, split at the signature, and the same sentences as the statement check; it answers the name, the signer id and the publisher, or the not-accepted sentence. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
+| `urn:iki:trust:check:kind:{kind}` | The one verification action for the kinds that load through a statement (`bundle`, `script`, `arrangement`): given a name, a statement, its signature, the source and the content digest the consumer computed (and for a bundle the description, for an arrangement the form), it answers the accepted statement or a refusal. | Composition over the trust set, `urn:sign:verify` and the statement | Source |
+| `urn:iki:trust:check:kind:application` | Whose signature counts for an application document, which has no statement. Arguments: `name` (the document's `app:name`), `signer`, `algorithm` and `value` (the three fields of core's `app:Signature` node, as the document carries them; the check maps `ed25519` to ikigai-sign's `Ed25519` and gives any other `algorithm` the not-accepted sentence; `value` must be padded standard base64 of 64 bytes, or it is `InvalidArgument` on `value`), `in` (core's signed bytes, `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, which the loader builds from the document) and `source`. The check builds ikigai-sign's graph itself (see below). The same steps, split at the signature, and the same sentences as the statement check; it answers the name, the signer id and the publisher, or the not-accepted sentence. An entry not trusted for `application` is treated as absent at step 4 and gets the decoy. The loader turns a refusal into a flagged draft, never a refusal to hold the draft. | Composition over the trust set and `urn:sign:verify` | Source |
 
-The signer atoms are the only state. In the design recommended under
-[Decisions](#decisions-for-brian), they are stored in one file (see the next section), so
-`urn:iki:trust:signer`'s version changes whenever any signer changes. Statements are
-content-addressed. The check holds no state of its own.
+The signer atoms are the only state. Under Decision 2 they are stored in one file (see the next
+section), so `urn:iki:trust:signer`'s version changes whenever any signer changes. Statements
+are content-addressed. The check holds no state of its own.
 
 The answer of `urn:iki:trust:check:kind:{kind}` is a small record, not just a yes:
 
@@ -301,8 +306,12 @@ the statement alone.
 **The application check is its own resource,** so that core's loader asks the trust set
 "whose signature counts" by name and does not re-implement kind and source matching. It is
 the same code path as the statement check from step 4 on: the signer lookup with the decoy,
-one `urn:sign:verify` over `in`, then kind (`application`) and source, and every outcome that
-is not `valid:` is the one not-accepted sentence.
+one `urn:sign:verify` over `in`, then source, and every outcome that is not `valid:` is the one
+not-accepted sentence. An entry not trusted for `application` is treated as absent at step 4
+and gets the decoy. So for this check the kind is tested at step 4, before the signature, not
+after it; that costs nothing in secrecy, because every refusal of this check is the one
+not-accepted sentence, and it means only an entry held to an Ed25519 key (see below) ever
+reaches the signature math with its own key.
 
 **One template, two argument sets.** `urn:iki:trust:check:kind:application` is the template
 `urn:iki:trust:check:kind:{kind}` with `{kind}` = `application`; it is one endpoint, not a
@@ -334,10 +343,17 @@ step 4 and so before it knows whether the id is present:
   check maps the one value `ed25519` to `Ed25519`. **Any other `algorithm` value** gets the
   not-accepted sentence at once, before step 4, without consulting the trust set and without
   issuing `urn:sign:verify`, so it answers the same, and costs the same, for every signer id.
-- **`sig:value`** is the `value` argument, unchanged. It must be the padded standard base64
-  (RFC 4648) of the 64-byte Ed25519 signature `R‖S`, which is what ikigai-sign decodes
-  (`B64`, `src/lib.rs:325-326`; the decode and the 64-byte check at `:1080-1084`). Core's note
-  does not fix this encoding yet; follow-on item 14 asks it to.
+- **`sig:value`** is the `value` argument, unchanged, written as a Turtle string literal. It
+  must be the padded standard base64 (RFC 4648) of the 64-byte Ed25519 signature `R‖S`, which
+  is what ikigai-sign decodes (`B64`, `src/lib.rs:325-326`; the decode and the 64-byte check at
+  `:1080-1084`). Core's note does not fix this encoding yet; follow-on item 14 asks it to.
+  **A `value` that is not exactly that is refused,** before step 4, `InvalidArgument` on
+  `value`: it must be 88 characters of the base64 alphabet (`A`–`Z`, `a`–`z`, `0`–`9`, `+`,
+  `/`), the last two `==`, decoding to 64 bytes. The check builds the graph as text, so a
+  `value` holding a quote, a backslash or a line break could close the literal and add a
+  triple of the caller's choosing (a `sig:signer`, say). The base64 alphabet holds none of
+  those, so a value that passes needs no escaping and can only be one string. The refusal
+  reads the caller's input alone, so it answers the same for every signer id.
 - **No `sig:signer`.**
 
 The graph is therefore byte-identical for a known and an unknown id and never contains a key
@@ -350,7 +366,11 @@ algorithm, ikigai-sign would fail at key parse for it (`parse_ed25519_public`, `
 math, while the decoy for an absent id does the math, so the timing would show the id. Core
 signs only with `ed25519`, so nothing is lost: a trust-set file whose entry lists `application`
 in its `kinds` with a key that is not Ed25519 is refused when it is loaded (see
-[Failure modes](#failure-modes)).
+[Failure modes](#failure-modes)), and a Sink of such an entry on
+`urn:iki:trust:signer:id:{id}` is refused the same way, `InvalidArgument` on `key`, before the
+file is written (see [Adding a signer](#adding-rotating-and-removing-a-signer)). An entry not
+trusted for `application` never reaches the math with its own key in this check: it is treated
+as absent and gets the decoy (above).
 
 **What `in` must be.** Before step 4, without touching a key, the check requires that `in`
 begins with the bytes `ikigai-application-v1\n`, that its second line equals the `name`
@@ -374,8 +394,9 @@ operator, and a reviewer the operator gives that scope.
 The trust set is one file: `<config home>/trust-set.toml`, where the config home is ikigai-core's
 `config_home()` (ikigai-core `src/config.rs:52-61`). The file is **not layered**: there is no
 `{app}.trust-set.toml`. Core's layering merges key by key with the later file winning
-(`:189-211`), so an app file could add trust that the shared file does not grant. Whether to
-allow an app file that may only narrow trust is Decision 2.
+(`:189-211`), so an app file could add trust that the shared file does not grant. Decision 2
+rules out an app file, even one that may only narrow trust; if per-app trust is needed later,
+a narrowing-only file gets its own design.
 
 ```toml
 # <config home>/trust-set.toml
@@ -383,7 +404,7 @@ format = 1
 
 [[signer]]
 id = "sha256-3b1f…"                      # checked against the key on every load
-publisher = "urn:iki:publisher:name:acme" # the name this key speaks for
+publisher = "urn:iki:principal:name:acme" # the name this key speaks for
 kinds = ["bundle", "script"]
 sources = ["git:https://github.com/acme/components", "dir:/srv/bundles"]
 ceiling = []                              # scopes this signer's work may ever hold here
@@ -437,7 +458,11 @@ A concurrent edit makes the write `Conflict`, as ikigai-script's `if-version` do
 it changes, and either way the set's version changes.
 
 **Add.** Sink a signer entry. The host computes the id from the key and refuses an entry whose
-stated id differs (`InvalidArgument` on `id`). Adding an id that is already present is
+stated id differs (`InvalidArgument` on `id`). It refuses an entry that lists `application` in
+its `kinds` with a key that is not Ed25519 (`InvalidArgument` on `key`), the Sink's form of the
+refusal the file gets when it is loaded with such an entry, so neither door can put one in the
+set. The same holds for an update that adds `application` to an entry, or a rotation's new
+key. Adding an id that is already present is
 `Conflict`; to change an entry, Sink it again with `if-version`.
 
 **Rotate.** A rotation is two signers for a while. Add the new key as its own entry with
@@ -457,7 +482,7 @@ person published stays published.
 - **Data-only arrangements and bundles loaded on that signature.** They were accepted only
   because the signer was trusted. When the set's version changes, the host checks each loaded
   item again and unloads any that no longer pass. It reports each unload in one line, naming
-  the item and the signer. Decision 5 covers whether to unload at once or at the next reload.
+  the item and the signer. Under Decision 5 the unload is at once, not at the next reload.
 - **Application documents and imported scripts.** These landed as drafts, and a person
   published them. That publish was the person's act, so it stands. The host records which
   signer vouched for the draft, so an operator can find everything a removed signer once
@@ -505,7 +530,7 @@ An example for a bundle:
 ikigai-signed/1 bundle
 digest blake3:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 name probe
-publisher urn:iki:publisher:name:acme
+publisher urn:iki:principal:name:acme
 signer sha256-3b1f…
 ceiling urn:cap:fs:read:/data
 ceiling urn:cap:net:connect:api.example.org:443
@@ -527,9 +552,9 @@ the statement (`name`, `publisher`, `ceiling`) must be equal in both, or the che
 `InvalidArgument` on `description`. The format of the description file belongs to the bundle
 design (R3c). This design requires only that every field the host acts on is in that file,
 and that the host never takes one of those fields from anywhere else: not from the
-component's own custom sections, and not from a file beside it. Decision 10 covers signing a
-text statement that names the description by digest, rather than a signed graph of the
-description itself.
+component's own custom sections, and not from a file beside it. Decision 10 chose this, a
+text statement that names the description by digest, over a signed graph of the description
+itself, for format 1.
 
 **The exact grammar.** A parser accepts exactly this and refuses everything else as
 `InvalidArgument` on `statement`, with one exception: a `name` line that fails its kind's
@@ -576,8 +601,8 @@ line changes the signed bytes and the signature no longer verifies. The prefix
 `ikigai-signed/1` also keeps statements apart from the other bytes the same key might sign.
 ikigai-script's content form starts with `ikigai-script/1` (ikigai-script
 `src/model.rs:133`, `:145`). A Lisp program or a PROV-O record does not start with
-`ikigai-signed/1` and fails the statement parse. Decision 7 covers whether a key may also
-appear in the code-signing list.
+`ikigai-signed/1` and fails the statement parse. Under Decision 7 a key may not also appear
+in the code-signing list: a host that lists one key in both refuses to start.
 
 **Why the signer id is inside the statement.** The host reads the statement's `signer` line,
 looks up that id in the trust set, and verifies with the trusted key from that entry. If the
@@ -597,9 +622,9 @@ refusal (see below). Each of the three kinds already has its own content identit
 runtime's artifact digest, ikigai-script's version digest and core's application-document
 version. This design adds no fourth name for any of them. The one new identity is for the
 data-only arrangement, which has none today: a program-free file in any of the four forms is
-not an application document under Decision 4, so core's identity does not apply to it.
-Whether a file with an `app:Application` root and no program is one is Decision 24, not
-decided.
+not an application document under Decision 4, so core's identity does not apply to it. A
+file with an `app:Application` root is never one: under Decision 24 it takes core's path,
+program or not, with core's `b3:` version as its one identity.
 
 | Kind | Digest | Computed over | Already defined at |
 |---|---|---|---|
@@ -634,25 +659,31 @@ consumer. A ui-config is data, written in one of four forms: an outline, an s-ex
 datum, Turtle or JSON-LD (ui-config note, section 1, "a config in a format"). Its section 5
 says: one trust set shared with bundles and scripts; a data-only ui-config loads on a trusted
 signature; one that holds a program is an application document that lands as a draft; an
-unsigned data-only one is admitted only from a local directory, by an explicit setting.
+unsigned data-only one is admitted only from a local directory, by an explicit setting. This
+design narrows the third: a ui-config that holds a program is an application document only
+when it is written under core's `app:Application` root. One that holds a program and is not
+written under core's root is refused, `InvalidArgument` on `content`, rather than landing as
+a draft (see [the case test](#the-case-test), branch B).
 
 **The case is decided by program or no program, never by written form** (Decision 4, decided
 by the owner on 2026-12-22). In any of the four forms:
 
 1. **A data-only arrangement** (it holds no program) loads on a trusted signature, through
    the statement shape with the domain line `ikigai-signed/1 arrangement`. Its content digest
-   is `sha256:` over the file's exact bytes. This holds for a Turtle or JSON-LD file too.
-   Whether it holds for a file whose root is an `app:Application` and that holds no program is
-   **not decided**: that is Decision 24, and this section does not assume an answer.
-2. **An arrangement that holds a program** is an application document. It is identified and
-   signed exactly as core says, unchanged: its version is the `b3:` content id over the
-   canonical N-Triples of its graph without the signature and status triples, and the signed
-   bytes are `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, with the signature
-   carried inside the document (ikigai-core `docs/design/application-document.md`, decisions
-   3 and 4, section 4). Core's identity is over the graph, so it is the same whichever form
-   denotes that graph; an s-expression document reaches the graph through ikigai-sexpr's front end
-   (section 7). It has no statement, and a statement served beside it is ignored. It always
-   lands as a draft, and only a person publishes it (section 5). The trust set does not
+   is `sha256:` over the file's exact bytes. This holds for a Turtle or JSON-LD file too. It
+   never holds for a file whose root is an `app:Application`, even one that holds no program:
+   under Decision 24 such a file takes core's path, as case 2 does.
+2. **An arrangement that holds a program, written under core's `app:Application` root** (and,
+   under Decision 24, any file with that root) is an application document. A ui-config that
+   holds a program and is not written under core's root is refused, not landed as a draft. It is
+   identified and signed exactly as core says, unchanged: its version is the `b3:` content id
+   over the canonical N-Triples of its graph without the signature and status triples, and the
+   signed bytes are `"ikigai-application-v1\n" ‖ name ‖ "\n" ‖ version-digest`, with the
+   signature carried inside the document (ikigai-core `docs/design/application-document.md`,
+   decisions 3 and 4, section 4). Core's identity is over the graph, so it is the same whichever
+   form denotes that graph; an s-expression document reaches the graph through ikigai-sexpr's
+   front end (section 7). It has no statement, and a statement served beside it is ignored. It
+   always lands as a draft, and only a person publishes it (section 5). The trust set does not
    change what is signed. It decides only **whose** signature counts, through
    `urn:iki:trust:check:kind:application` (see [Resource map](#resource-map)).
 
@@ -677,16 +708,22 @@ alone, before the statement, the signature or the trust set is read.
   the ui-config note says ("Untrusted or unsigned: Denied, in words", section 8). Nothing is
   stored, and the host keeps whatever arrangement it had.
 
-**Two differences from the ui-config note that are not decided.** Each is a numbered decision
-with options and a recommendation; this document does not pick one silently.
+**Two differences from the ui-config note, both decided.** Each is a numbered decision, made
+by the owner on 2026-12-27.
 
 - **Whom the host policy names.** The note's policy names whom it accepts as
   `trust = ["urn:iki:principal:name:design-team"]` (section 4). This document names a signer by
-  its key's signer id, with a publisher IRI the operator assigns. Decision 21 says how one maps
-  to the other.
+  its key's signer id, with a publisher IRI the operator assigns. Under Decision 21 the
+  `trust` list names publishers: a signer counts for a ui-config only if its entry's
+  `publisher` is in the list, and the trust set spells publishers
+  `urn:iki:principal:name:{name}`, so the note's example needs no change. The list can only
+  narrow the trust set, never add a key.
 - **The source path.** The note writes a source as `dir:~/.ikigai/ui` (section 4). This
   document needs an absolute path, because a `dir:` entry is canonicalized and compared.
-  Decision 22 says how `~` is treated.
+  Under Decision 22 the host expands a leading `~/` in the policy file to the home directory
+  of the user it runs as, once, when it reads the policy, then canonicalizes the result as any
+  `dir:` entry; `~user` and a `~` anywhere else are refused, and the trust-set file itself
+  stays absolute-only.
 
 ### The case test
 
@@ -733,17 +770,21 @@ includes list cells: Turtle's `( … )` collection syntax and JSON-LD's `@list` 
 nodes, so a list in a ui-config is written with IRI-named cells (`rdf:first` and `rdf:rest` on
 IRIs), or the file is refused. The root's type picks one of two branches before step 4 runs:
 
-- **Branch A: the root is typed `app:Application`.** The file is a candidate application
-  document. Steps 4 and 5 run over every triple **except the root exemption**: the root's
-  `rdf:type app:Application` triple, its `app:name` triple, and the triples core leaves out of
+- **Branch A: the root is typed `app:Application`.** The file is an application document
+  (Decision 24). Steps 4 and 5 still run over every triple **except the root exemption**, so
+  that step 5's refusals hold under either root: the root's `rdf:type app:Application`
+  triple, its `app:name` triple, its `app:format` triple (core's example root carries
+  `app:format 1`, ikigai-core `docs/design/application-document.md`, section 10), and the
+  triples core leaves out of
   a document's identity (`app:signature` and `app:status`, ikigai-core
   `docs/design/application-document.md`, section 4) with the `app:Signature` node the
   signature triple leads to. If any triple outside the exemption has a term off the data-only
   list or a value step 5 calls a program, the file is an **application document** and goes to
   core's path, where core's loader applies its own vocabulary check and may still refuse it.
   If every triple outside the exemption passes, the file is **"an `app:Application` root and no
-  program"**, and Decision 24, not decided, says what it is; until it is decided, it is
-  refused.
+  program"**, and under Decision 24 it takes core's path too: an application document, with
+  core's `b3:` version as its one identity, that lands as a draft. It is never checked as an
+  `arrangement` statement, and a statement served beside it is ignored.
 - **Branch B: the root is not typed `app:Application`.** The root must be typed with a ui-config
   root class on the data-only list, or the file is refused. Steps 4 and 5 run over every triple,
   with no exemption. If all pass, the file is **data-only**. If any term or value would make it
@@ -758,12 +799,13 @@ IRIs), or the file is refused. The root's type picks one of two branches before 
 as an `arrangement` statement), **application document** (to core's path, through
 `urn:iki:trust:check:kind:application`), or **refused** (`InvalidArgument` on `content`). The
 steps decide in this order, and the first that decides wins: the bounds of step 1, the parse of
-step 2 and the root of step 3 refuse first; then any value step 5 refuses; then, by branch,
-program or no program.
+step 2 and the root of step 3 refuse first; then any value step 5 refuses; then, by branch:
+in branch A an application document, program or not (Decision 24); in branch B, data-only, or
+refused when it holds a program.
 
 | Root | Every term and value outside the exemption passes | A term or value makes it a program | A value step 5 refuses |
 |---|---|---|---|
-| Typed `app:Application` (branch A) | Decision 24; refused until it is decided | Application document | Refused |
+| Typed `app:Application` (branch A) | Application document (Decision 24) | Application document | Refused |
 | Typed with a ui-config root class on the list (branch B) | Data-only | Refused | Refused |
 | Typed otherwise, untyped, none, or more than one | Refused | Refused | Refused |
 
@@ -827,8 +869,13 @@ what a value holds:
   file a program, or under a listed term whose grammar it fails, which refuses it.
 - **A lens's SPARQL text.** A program. A lens is `app:Lens`, which is not on the list, and a
   query text in any literal on a lens or anywhere else is not data: it reads across resources
-  and can name a `SERVICE`. A data-only ui-config names a lens the host already has, by IRI,
-  and an IRI naming a lens is on the list only under the host's own lens type.
+  and can name a `SERVICE`. A data-only ui-config may refer to a lens only by IRI, as the value
+  of a predicate on the data-only list whose value grammar admits a lens IRI; follow-on item 11
+  names that predicate and its grammar, and until then no such predicate is on the list. The
+  case test never asks which lenses a host has: what is data-only is decided by the file's
+  bytes and this format's fixed list alone, the same on every host. Whether the lens a data-only
+  file names exists on this host is a question for when the screen is shown, not for the case
+  test.
 - **A setting default or theme value that holds stylesheet or script text.** Refused,
   `InvalidArgument` on `content`, in every case: the ui-config note forbids a ui-config to
   "ship stylesheet text or script" (section 3), so such a file is neither loaded nor a draft.
@@ -841,11 +888,15 @@ what a value holds:
   names an asset is refused, `InvalidArgument` on `content`. The list must leave out any type
   that can carry script or fetch: an SVG image can hold `<script>` and event attributes, so
   `image/svg+xml` is not on it, nor is HTML.
-- **A JSON-LD key that expansion drops.** A key that the context does not map to an IRI (for
-  example `"onload": "…"` with no `@vocab` match) is dropped by JSON-LD expansion and never
-  reaches the graph. The test decides on the expanded graph, and the host loads that same
-  graph, never the raw JSON, so a dropped key never reaches the loaded model either. A host
-  that read the raw JSON beside the graph would have to run the test on what it reads.
+- **A JSON-LD key that expansion drops, and one it does not.** Under ikigai-ui's own context
+  a key is **not** dropped: its `@vocab` is `urn:iki:ui:property:name:`, so `"onload": "…"`
+  expands to the predicate `urn:iki:ui:property:name:onload`. That predicate is not on the
+  data-only list, so the file is a program (branch A) or refused (branch B), never data-only.
+  Only under an inline context with no `@vocab`, where nothing maps `onload` to an IRI, is the
+  key dropped by JSON-LD expansion; then it never reaches the graph. The test decides on the
+  expanded graph, and the host loads that same graph, never the raw JSON, so a dropped key
+  never reaches the loaded model either. A host that read the raw JSON beside the graph would
+  have to run the test on what it reads.
 - **An include other than an inline JSON-LD context.** Refused, `InvalidArgument` on
   `content`. The test reads one file and fetches nothing, so a file whose meaning depends on
   another (`owl:imports`, a remote `@context`, an outline or s-expression include) cannot be
@@ -853,21 +904,19 @@ what a value holds:
   sent to core's path, because even core's loader would have to fetch to read it.
 
 A branch-B graph whose root passes step 3 and whose every term and value passes steps 4 and 5
-is data-only. A branch-A graph that passes them all is the Decision 24 case of step 3.
+is data-only. A branch-A graph that passes them all is still an application document, under
+Decision 24 (step 3).
 
 **6. The edge cases.**
 
 - **An empty file, or one that is only comments or whitespace,** is not a ui-config: it has no
   root. It is refused, `InvalidArgument` on `content`, in both cases and from every source.
 - **A file with an `app:Application` root and no program**, as step 3 defines it (every triple
-  outside the root exemption passes steps 4 and 5), is **not decided** (Decision 24). Decision
-  4 says a ui-config that holds a program is an application document; it does not say that an
-  application document without a program is a ui-config. In format 1 no such file exists in
-  practice, because nothing in `app:` is on the list, so a root that carries an
-  `app:arrangement`, an `app:Request`, an `app:Lens`, an `app:Need` or `app:authority` is
-  already an application document under branch A. Until Decision 24 is made, an
-  implementation refuses a file that does meet the definition, `InvalidArgument` on
-  `content`, rather than give it either identity.
+  outside the root exemption passes steps 4 and 5), is an application document (Decision 24,
+  option (a)). Decision 4 says a ui-config that holds a program is an application document;
+  Decision 24 adds that any file with core's root is one, program or not, so it takes core's
+  path, has core's `b3:` version as its one identity, and lands as a draft. It is never given
+  a `sha256:` statement digest.
 - **A file with more than one root, or none,** is refused, `InvalidArgument` on `content`
   (step 3).
 
@@ -1010,21 +1059,23 @@ goes to the host's log, which an operator reads.
    key that cannot be used is the host's own fault, and it is caught earlier, when the file
    is loaded (see [Failure modes](#failure-modes)).
 
-   **The decoy answers the same way for every `sig:algorithm`.** The decoy is an Ed25519
-   public key the host generates once, on its first start, discarding the private half at
-   once, so no signature can ever verify against it. Its public half is stored in its own file,
-   `<config home>/trust-decoy.pem`, beside the trust set and never inside it, so an edit of
-   the trust set cannot touch or list it. The host serves it as
-   `urn:iki:trust:decoy:algorithm:ed25519` (type `decoy`, partitioned by `algorithm`), and
-   reading it needs `urn:cap:trust:read`, the scope the host already grants the check's binding
-   for keys. Format 1 serves only the `ed25519` decoy; option (c) of Decision 8 would add one
-   per algorithm under the same template. Against a graph that names Ed25519 the decoy gives an
-   `invalid:` verdict; against ES256, ML-DSA-65 or the hybrid ikigai-sign answers an `Err` at
-   key parse; and against a `sig:algorithm` it does not verify at all it answers the verdict
-   `invalid: unsupported algorithm`, not an `Err`, before any key is parsed (ikigai-sign
-   `src/lib.rs:1019-1028`, `:1041-1049`).
-   Under the rule above every one of those is the not-accepted sentence, so for every
-   `sig:algorithm` an unknown id gets the same **class and sentence** as a known id whose
+   **The decoy answers the same way for every `sig:algorithm`.** The decoy is an Ed25519 public
+   key the host generates once, on its first start, discarding the private half at once, so no
+   signature can ever verify against it. Its public half is stored in its own file, `<config
+   home>/trust-decoy.pem`, beside the trust set and never inside it, so an edit of the trust set
+   cannot touch or list it. The host serves it as `urn:iki:trust:decoy:algorithm:ed25519` (type
+   `decoy`, partitioned by `algorithm`), and reading it needs `urn:cap:trust:read`, the scope
+   the host already grants the check's binding for keys. Until ikigai-sign ships the verify mode
+   Decision 8 (c) needs, the host serves only the `ed25519` decoy; with that mode it serves one
+   per algorithm under the same template, each named by ikigai-sign's algorithm id in lowercase
+   ASCII (`ed25519`, `es256`, `ml-dsa-65`, `ed25519+ml-dsa-65`), so ikigai-sign can form the
+   decoy's IRI from the graph's `sig:algorithm` by lowercasing it, and core's `ed25519` already
+   has that spelling. Against a graph that names Ed25519 the decoy gives an `invalid:` verdict;
+   against ES256, ML-DSA-65 or the hybrid ikigai-sign answers an `Err` at key parse; and against
+   a `sig:algorithm` it does not verify at all it answers the verdict `invalid: unsupported
+   algorithm`, not an `Err`, before any key is parsed (ikigai-sign `src/lib.rs:1019-1028`,
+   `:1041-1049`). Under the rule above every one of those is the not-accepted sentence, so for
+   every `sig:algorithm` an unknown id gets the same **class and sentence** as a known id whose
    signature does not verify. It does not get the same amount of work; that is next.
 
    **The only refusal on `sig` comes before step 4.** Step 1 also checks the `sig` argument
@@ -1068,14 +1119,19 @@ pre-check (`:1106`, `:1423`, `:1449`, `:1470`, `:1488`). So:
 - The converse: for `sig:algorithm` `Ed25519` and a known id whose key is of another algorithm
   (ES256, ML-DSA-65 or the hybrid), the known id errors at key parse and does no math, while
   the Ed25519 decoy for an unknown id does the math. Here the unknown id is the slower one. The
-  application check does not have this case, because its entries must hold Ed25519 keys (see
+  application check does not have this case: an entry not trusted for `application` is treated
+  as absent and gets the decoy, and an entry trusted for it must hold an Ed25519 key (see
   [Resource map](#resource-map)); the statement check does.
 
 What is left is therefore **a difference of one signature verification** between a known and
 an unknown id. A caller can repeat the check without limit and average the noise away,
 because refusals are never cached (see [Caching](#caching)) and the check needs no capability.
-The caller needs only a candidate key (public keys are public), not a valid signature. Whether
-to close this is Decision 8, which is **not decided**.
+The caller needs only a candidate key (public keys are public), not a valid signature.
+Decision 8 closes this with option (c): ikigai-sign gains a verify mode that always completes
+the signature math, and the host holds one decoy per algorithm, so a known and an unknown id
+cost the same verification. Until ikigai-sign ships that mode, option (a) is the stated state:
+the check stays open, this difference of one signature verification is stated here and in
+the check's documentation, and test 4 pins it.
 
 ## Refusals and their sentences
 
@@ -1090,6 +1146,7 @@ bundle, a script, an arrangement.
 | Steps 4 and 5, any outcome that is not a `valid:` verdict: no trust set, an unknown signer, a verdict that is not `valid:`, any `Err` from `urn:sign:verify` (graph or key), an unresolvable key; and, before step 4, an application check whose `algorithm` is not `ed25519` (one sentence for all) | `Denied` | This host does not accept work signed by {presented signer id}. |
 | Missing signature | `Denied` | {name} has no signature, so it cannot be accepted on a signature. |
 | Application check: `in` does not begin with `ikigai-application-v1` and a line feed, its name line differs from `name`, or the rest is not a `b3:` digest (before the trust set is consulted) | `InvalidArgument` (`in`) | The signed bytes for {name} are not an application document's signed form, so they cannot be checked. |
+| Application check: a `value` that is not the padded standard base64 of 64 bytes (before the trust set is consulted) | `InvalidArgument` (`value`) | The signature value for {name} is not the base64 text of an Ed25519 signature, so it cannot be checked. |
 | A signature over 16,384 bytes or not UTF-8 (step 1, before the trust set is consulted) | `InvalidArgument` (`sig`) | The signature for {name} is too large or is not text, so it cannot be checked. |
 | Malformed statement | `InvalidArgument` (`statement`) | The statement for {name} is not a valid signed statement: {what is wrong, naming the line}. |
 | A signature for another kind | `InvalidArgument` (`statement`) | {name} was signed as {other kind}, not as {kind}, so it cannot be accepted as {kind}. |
@@ -1104,11 +1161,12 @@ bundle, a script, an arrangement.
 | A description field that disagrees with the statement (name, publisher or ceiling) | `InvalidArgument` (`description`) | The description for {name} says a different {field} from its signed statement, so it is refused. |
 | A source that is not https, or that carries userinfo | `InvalidArgument` (`source`) | {name} was fetched from a source this host never accepts: only https without a user name or password. |
 | The files of one package came from different places | `InvalidArgument` (`source`) | The files for {name} came from different places, so they cannot be checked as one package. |
-| Content that fails the case test's parse, is empty, has no single root, has a root step 3 refuses, holds a program under a root that is not `app:Application`, or has an `app:Application` root and no program while Decision 24 is open | `InvalidArgument` (`content`) | {name} is not a ui-config this host can read: {what is wrong}. |
+| Content that fails the case test's parse, is empty, has no single root, has a root step 3 refuses, or holds a program under a root that is not `app:Application` (refused, not landed as a draft) | `InvalidArgument` (`content`) | {name} is not a ui-config this host can read: {what is wrong}. |
 | A script whose ceiling is not its requires | `InvalidArgument` (`ceiling`) | The statement for {name} declares a ceiling that differs from what the script requires. |
 | A trust-set write that lost a race | `Conflict` | The trust set changed while this change was being made. Read it again and retry. |
 | Adding a signer that is already present | `Conflict` | {signer id} is already in the trust set. To change it, write it again with its current version. |
 | An entry whose id does not match its key | `InvalidArgument` (`id`) | The id {stated} does not match its key, whose id is {computed}. |
+| A Sink of an entry trusted for application documents whose key is not Ed25519 | `InvalidArgument` (`key`) | {signer id} cannot be trusted for application documents, which are signed only with Ed25519, and its key is {algorithm}. |
 | Removing or reading a signer that is not present | `NotFound` | {signer id} is not in this host's trust set. |
 | Activating an application document that is still a draft | `Conflict` | {name} contains a program, so it is a draft until a person publishes it. Publish it to use it. |
 
@@ -1116,8 +1174,8 @@ Why `Denied` for an unknown or untrusted signer, when core says `Denied` means "
 grant would succeed against the same state" (ikigai-core `src/error.rs:190-202`)? The trust set
 is the host's grant to signers: adding the signer is the different grant that would succeed.
 It is also the class ikigai-lisp already uses for the same refusal (ikigai-lisp
-`src/lib.rs:869-872`), and changing it there would be a breaking change. Decision 3 asks Brian
-to confirm this.
+`src/lib.rs:869-872`), and changing it there would be a breaking change. Decision 3 keeps
+`Denied`.
 
 ## What a signature never does
 
@@ -1164,11 +1222,12 @@ These rules come from the existing decisions and hold for all three kinds.
   An entry with `ceiling = []` lets a signer's bundle or script load and run with no authority beyond
   what the world gives with none: for a bundle, the `endpoint` world's empty WASI context
   (`crates/ikigai-runtime-wasmtime/src/component/mod.rs:6-9`).
-- **A signature never lets something skip a draft state.** A data-only arrangement has no
-  draft state to skip. Under the 2026-12-22 decision it loads when a trusted signer signed it.
-  Whether an arrangement is data-only is decided by the host inspecting its bytes, never by a
-  field the signer sets (see [Two arrangement cases](#two-arrangement-cases)). If it holds a
-  program, it never loads through a statement, whatever any statement says.
+- **A signature never lets something skip a draft state.** A data-only arrangement has no draft
+  state to skip. Under the 2026-12-22 decision it loads when a trusted signer signed it. Whether
+  an arrangement is data-only is decided by the case test on its bytes, a fixed rule that gives
+  the same answer on every host, never by a field the signer sets (see [Two arrangement
+  cases](#two-arrangement-cases)). If it holds a program, it never loads through a statement,
+  whatever any statement says.
 
 ## Capabilities
 
@@ -1182,7 +1241,7 @@ before dispatch, as ikigai-sign does for `urn:sign:sign` (ikigai-sign `src/lib.r
 | Sink `urn:iki:trust:signer:id:{id}` (add, update, rotate) | `urn:cap:trust:write` |
 | Delete `urn:iki:trust:signer:id:{id}` | `urn:cap:trust:delete` |
 | Source `urn:iki:trust:key:signer:{id}` | `urn:cap:trust:read`. The key is public, but whether this host trusts it is not, and an open key view would let anyone test membership one id at a time. The check's own sub-request to `urn:sign:verify` resolves the key under a grant, not the caller's capability: the host's `Kernel::with_grants` gives the check's binding, `urn:iki:trust:check:`, the one scope `urn:cap:trust:read`, and the check issues with `issue_granted` (ikigai-core `src/endpoint.rs:2182`). |
-| Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing as this document is written; option (b) of Decision 8, which is not decided, would make it `urn:cap:trust:check`. Before a signature verifies, every trust refusal is the one not-accepted sentence, but a known id can cost one signature verification more than an unknown one (see [What the timing still shows](#what-the-timing-still-shows)). |
+| Source `urn:iki:trust:check:kind:{kind}`, including `kind:application` | Nothing. Decision 8 rejected option (b), which would have made it `urn:cap:trust:check`. Before a signature verifies, every trust refusal is the one not-accepted sentence, but a known id can cost one signature verification more than an unknown one (see [What the timing still shows](#what-the-timing-still-shows)) until ikigai-sign ships the mode Decision 8 (c) needs. |
 | Source `urn:iki:trust:decoy:algorithm:{algorithm}` | `urn:cap:trust:read`, held by the check's binding under the same grant as the keys. |
 | Source `urn:runtime:bundle:name:{name}` | `urn:cap:bundle:read` |
 | Sink and Delete `urn:runtime:bundle:name:{name}` (declare a bundle to run, or stop declaring it) | `urn:cap:bundle:install`, the operator's, stripped from every signed work's authority (see [Resource map](#resource-map)) |
@@ -1264,9 +1323,11 @@ Tests the implementation would need, with names in this repository's style:
    algorithm (a match and every mismatch, the converse case included), each kind of junk
    `sig:value`, and a `sig:signer` set to the presented key and absent, an unknown id and a
    known id give the same class, the same
-   sentence and the **same count of completed verifications**. Under option (c) of Decision 8
-   it passes as written. Under option (a) it is written to assert the stated difference of
-   exactly one, so it fails the day the difference grows or disappears unnoticed.
+   sentence and the **same count of completed verifications**. That is its form under
+   Decision 8 (c), once ikigai-sign ships the mode. Until then, under the stated state (a), it
+   is written to assert the stated difference of exactly one, so it fails the day the
+   difference grows or disappears unnoticed, and it is changed to equal counts in the same
+   change that adopts the mode.
 5. `a_signer_is_trusted_only_for_its_kinds_and_sources`: a table of kind and source pairs,
    including `…/ui-configs-evil`, `https://example.org.evil.example/`,
    `/srv/arrangements-staging`, `/srv/arrangements/../x`, userinfo, a redirect and a ref.
@@ -1279,8 +1340,10 @@ Tests the implementation would need, with names in this repository's style:
 9. `a_signed_application_document_lands_as_a_draft`,
    `an_unsigned_or_untrusted_application_document_lands_as_a_flagged_draft`,
    `a_data_only_arrangement_loads_on_a_statement_in_each_of_the_four_forms`,
-   `an_application_root_without_a_program_has_one_identity` (written once Decision 24 is
-   made: the file has exactly the identity the chosen option gives it, at every door),
+   `an_application_root_without_a_program_has_one_identity` (under Decision 24 the file takes
+   core's path and lands as a draft with core's `b3:` version as its one identity, at every
+   door, and a statement served beside it is ignored),
+   `a_ui_config_holding_a_program_outside_cores_root_is_refused_not_drafted`,
    `an_unsigned_data_only_arrangement_loads_only_from_a_local_directory_under_local_only`
    (refused from `url:` and `git:` whatever the setting, and under the default `refuse`),
    `an_arrangement_holding_a_program_never_loads_through_a_statement`, and
@@ -1301,8 +1364,10 @@ Tests the implementation would need, with names in this repository's style:
     nothing is fetched; an empty file, and one of only comments, is refused; a file with two
     roots is refused; an object IRI under `urn:script:`, `urn:lisp:` or `urn:iki:ui:lisp:` is a
     program, and so is a JSON-LD literal `"resource": "urn:script:x:result"`; an asset of type
-    `image/svg+xml` is refused; a JSON-LD key that expansion drops (`"onload"`) is absent from
-    the graph the host loads; a lens with
+    `image/svg+xml` is refused; a JSON-LD key `"onload"` under ikigai-ui's own context, whose
+    `@vocab` expands it to `urn:iki:ui:property:name:onload`, is a term off the list, so the
+    file is a program (branch A) or refused (branch B); the same key under an inline context
+    with no `@vocab` is dropped and absent from the graph the host loads; a lens with
     SPARQL text is a program; a theme value holding stylesheet text is refused; `owl:imports`
     is refused; a media type and an extension that disagree are refused; and a statement whose
     `form` line differs from the `form` argument is refused after verification,
@@ -1311,7 +1376,12 @@ Tests the implementation would need, with names in this repository's style:
     id, the graph the check passes to `urn:sign:verify` is byte-identical and has no
     `sig:signer`; an `in` that does not begin with `ikigai-application-v1` and a line feed, or
     whose name line differs from `name`, is `InvalidArgument` on `in` for both; statement
-    arguments sent to `kind:application` are `InvalidArgument`; and an unsigned, an
+    arguments sent to `kind:application` are `InvalidArgument`; a `value` that is not 88
+    characters of padded standard base64 decoding to 64 bytes, including one holding a quote
+    and a second triple, is `InvalidArgument` on `value` for both; an entry trusted for
+    `bundle` but not `application` gets the decoy, as an absent id does; a Sink of an entry
+    trusted for `application` with an ES256 key is `InvalidArgument` on `key`; and an
+    unsigned, an
     unknown-signer and a does-not-verify document each give the sender the same one flag value,
     while the flag detail read with `urn:cap:trust:read` tells them apart.
 18. `an_application_documents_authority_ignores_the_signers_ceiling`: one document, published
@@ -1348,16 +1418,21 @@ Two things published elsewhere are affected:
 
 ## Follow-on items, per consumer
 
-These are items to file once the decisions are made. None of them is code in this document.
+These are items to file now that the decisions are made. None of them is code in this
+document, and this document files none of them.
 
-**The trust set itself** (where it lives is Decision 1):
+**The trust set itself** (in the new crate `ikigai-trust`, Decision 1):
 
 1. Parse and validate `trust-set.toml`, fail closed, and compute signer ids over the canonical re-encoding under [Names](#names).
 2. Serve the resource map's names, with their capabilities and the `urn:iki:trust:signer` thread.
 3. Implement `urn:iki:trust:check:kind:{kind}`, including `kind:application`, and the refusal
    table, with tests 1 to 8, 12 to 17, 19 and 20 (test 12 for rotation, which the trust set
-   alone carries out). Test 4 is written for the option Decision 8
-   takes. Test 16 also needs follow-on item 11's list, and test 18 is core's loader's.
+   alone carries out). Test 4 is written for Decision 8's stated state (a), a difference of
+   exactly one, until follow-on item 16 ships the mode (c) needs. Test 16 also needs follow-on
+   item 11's list. Tests 9, 10, 11 and 18 are the consumers', not this item's: test 9 is split
+   by consumer, its script test to item 9 and its arrangement and application-document tests to
+   items 12 and 13; test 10 is item 7's; test 11 is items 8 and 13's; and test 18 is core's
+   loader's (item 14).
 4. A host command line: `trust id`, `trust add`, `trust rotate`, `trust remove` and
    `trust list`, writing through the resources, never the file directly. `trust id <key file>`
    prints a key's signer id and needs no trust set.
@@ -1398,11 +1473,13 @@ These are items to file once the decisions are made. None of them is code in thi
 12. Load from `dir:`, `url:` (https only) and `git:` sources. Run the case test on the bytes.
     Send a file that holds a program down core's path, checking its signature through
     `urn:iki:trust:check:kind:application`. Check a data-only file as an `arrangement`
-    statement. Admit an unsigned data-only file only from `dir:` under
-    `unsigned = "local-only"`.
+    statement. Refuse a file that holds a program under a root that is not core's, rather
+    than land it as a draft. Admit an unsigned data-only file only from `dir:` under
+    `unsigned = "local-only"`. Tests: test 9's arrangement tests.
 13. A data-only file that passes the check becomes active. An application document lands as a
     draft, flagged if unsigned or untrusted, and is activated only by a person's publish.
-    Unload data-only arrangements whose signer leaves (test 11).
+    Unload data-only arrangements whose signer leaves (test 11). Tests: test 9's
+    application-document tests.
 14. On ikigai-core, with test 18: map core's signature node's "signer key id" to this design's signer id,
     so that core's `UnknownSigner` means "not trusted for `application` and this source". The
     loader passes the node's three fields to `urn:iki:trust:check:kind:application` as they
@@ -1414,15 +1491,19 @@ These are items to file once the decisions are made. None of them is code in thi
     where its note lists two refusals, `BadSignature` and `UnknownSigner` (section 11). The
     note should say that both reach the sender as that one value and stay distinct only in the
     log and the flag detail that needs `urn:cap:trust:read`.
-15. Settle Decisions 21 and 22 between this document and the ui-config note, and make the
-    note's `[ui.config]` policy read the trust set rather than keep its own list.
+15. Carry Decisions 21 and 22 into the ui-config note: its `trust` list names principals
+    (`urn:iki:principal:name:{name}`) that the trust set's `publisher` fields are matched
+    against, and narrows the trust set without adding a key; a leading `~/` in its `dir:`
+    sources is expanded once, when the policy is read. Make the note's `[ui.config]` policy
+    read the trust set rather than keep its own list.
 
 **ikigai-sign:**
 
 16. Offer a typed verdict, either an extra representation or a public pure function, so
-    consumers stop comparing text prefixes (Decision 6); and, if Decision 8 takes option (c),
-    a verify mode that always completes the signature math, without the `signer_mismatch`
-    return.
+    consumers stop comparing text prefixes (Decision 6); and, for Decision 8 (c), a verify
+    mode that always completes the signature math, without the `signer_mismatch` return, and
+    that resolves the decoy for the graph's `sig:algorithm` under
+    `urn:iki:trust:decoy:algorithm:{algorithm}`, with the algorithm id lowercased.
 
 **ikigai-embedded and ikigai-lisp:**
 
@@ -1431,20 +1512,28 @@ These are items to file once the decisions are made. None of them is code in thi
 
 ## Decisions for Brian
 
-1. **Where the trust set's code lives.** Options: in ikigai-runtime; in a new small crate; or
-   in each host. **Recommendation:** a new crate, `ikigai-trust`, that is wasm-clean and
-   depends on ikigai-core only. It issues `urn:sign:verify` through the kernel, so it does not
-   link ikigai-sign. ikigai-script and a UI host should not have to link a WebAssembly runtime
-   to check a signature, and three copies would drift.
-2. **One unlayered file, or core's layering.** **Recommendation:** one file,
+Every decision below is made. Decisions 4, 17, 23 and 25 were decided by the owner on
+2026-12-22; the other twenty-one were decided by the owner on 2026-12-27, as this document
+recommended. Each says what was chosen and what was rejected.
+
+1. **Where the trust set's code lives. Decided by the owner, 2026-12-27.** A new crate,
+   `ikigai-trust`, that is wasm-clean and depends on ikigai-core only. It issues
+   `urn:sign:verify` through the kernel, so it does not link ikigai-sign. ikigai-script and a UI
+   host should not have to link a WebAssembly runtime to check a signature, and three copies
+   would drift. **Rejected:** putting it in ikigai-runtime, which would make every consumer
+   link a WebAssembly runtime, and writing it in each host, which would give three copies that
+   drift.
+2. **One unlayered file, or core's layering. Decided by the owner, 2026-12-27.** One file,
    `<config home>/trust-set.toml`, and no `{app}.trust-set.toml`. Core's later-wins merge would
-   let an app file add trust. If per-app trust is needed later, add an app file that may only
-   remove kinds, sources or signers, and say so in its own design.
-3. **`Denied` for an unknown or untrusted signer.** Core describes `Denied` as "a different
-   grant would succeed"; a trust-set change is not a capability grant in the strict sense.
-   **Recommendation:** keep `Denied`. The trust set is the host's grant to signers,
-   ikigai-lisp already uses `Denied` for exactly this, and `Conflict` would tell a caller to
-   read again and retry, which cannot help.
+   let an app file add trust. If per-app trust is needed later, it is an app file that may only
+   remove kinds, sources or signers, and it gets its own design. **Rejected:** core's layering
+   for the trust set, and an app file now, even one that may only narrow.
+3. **`Denied` for an unknown or untrusted signer. Decided by the owner, 2026-12-27.** Core
+   describes `Denied` as "a different grant would succeed"; a trust-set change is not a
+   capability grant in the strict sense, but the trust set is the host's grant to signers, and
+   ikigai-lisp already uses `Denied` for exactly this. So the class is `Denied`.
+   **Rejected:** `Conflict`, which would tell a caller to read again and retry, which cannot
+   help; and changing ikigai-lisp's class, which would be a breaking change.
 4. **The arrangement's identity and signed shape. Decided by the owner, 2026-12-22.**
    The case is decided by program or no program, never by written form. A data-only
    arrangement, in any of the four forms of the ui-config note, loads on a trusted signature
@@ -1454,23 +1543,32 @@ These are items to file once the decisions are made. None of them is code in thi
    lands as a draft. **Rejected:** deciding the case by whether the file is RDF (a data-only
    arrangement in Turtle would have been an application document and a draft), and giving an
    application document the statement's second identity beside core's.
-5. **Unload at once, or at the next reload, when a signer is removed.** **Recommendation:** at
-   once, for what was accepted on the signature alone: data-only arrangements and bundles. A
-   removal is usually a response to a leaked key, and waiting for a restart leaves the
-   attacker's work running. Drafts and anything a person published are left alone.
-6. **Ask ikigai-sign for a typed verdict.** Today a forged signature is `Ok("invalid: …")`,
-   and each consumer compares a text prefix, in two spellings so far. **Recommendation:** yes.
-   File an item on ikigai-sign for a machine-readable verdict that keeps the text answer
-   unchanged. Until then, compare on `valid:` with the colon, and pin it with test 7.
-7. **The existing code-signing trust set.** **Recommendation:** leave `--code-signer` as it is
-   for now. Refuse to start a host that lists one key both there and in the trust set, because a
-   key whose raw-program signatures carry no domain should not also vouch for statements. Then
-   file a `program` kind with its own domain line, and move `--code-signer` onto the trust set
-   after a compatibility period.
-8. **Whether the check needs a capability, and the timing it leaves. Not decided.** Steps 4
-   and 5 give a known and an unknown signer id the same class and sentence, but not the same
-   work: a known id whose key the caller wrote into `sig:signer`, or whose algorithm is not
-   Ed25519 under a graph of that algorithm, costs one signature verification more than an
+   A ui-config that holds a program and is not written under core's `app:Application` root is
+   refused, not landed as a draft (see [the case test](#the-case-test), branch B), and under
+   Decision 24 any file with core's root takes core's path.
+5. **Unload at once, or at the next reload, when a signer is removed. Decided by the owner,
+   2026-12-27.** At once, for what was accepted on the signature alone: data-only arrangements
+   and bundles. A removal is usually a response to a leaked key, and waiting for a restart
+   leaves the attacker's work running. Drafts and anything a person published are left alone.
+   **Rejected:** unloading at the next reload or restart.
+6. **Ask ikigai-sign for a typed verdict. Decided by the owner, 2026-12-27.** Today a forged
+   signature is `Ok("invalid: …")`, and each consumer compares a text prefix, in two spellings
+   so far. An item is filed on ikigai-sign for a machine-readable verdict that keeps the text
+   answer unchanged (follow-on item 16). Until it ships, the check compares on `valid:` with
+   the colon, and test 7 pins it. **Rejected:** comparing text prefixes for good, and changing
+   ikigai-sign's text answer.
+7. **The existing code-signing trust set. Decided by the owner, 2026-12-27.** `--code-signer`
+   stays as it is for now. A host that lists one key both there and in the trust set refuses to
+   start, because a key whose raw-program signatures carry no domain should not also vouch for
+   statements. Then a `program` kind with its own domain line is filed, and `--code-signer`
+   moves onto the trust set after a compatibility period. **Rejected:** folding
+   `--code-signer` into the trust set now, whose raw-program signatures have no domain line,
+   and letting one key sit in both lists.
+8. **Whether the check needs a capability, and the timing it leaves. Decided by the owner,
+   2026-12-27: (c), with (a) as the stated state until ikigai-sign ships the mode (c) needs.**
+   Steps 4 and 5 give a known and an unknown signer id the same class and sentence, but not the
+   same work: a known id whose key the caller wrote into `sig:signer`, or whose algorithm is
+   not Ed25519 under a graph of that algorithm, costs one signature verification more than an
    unknown id; conversely, a known id whose key is not Ed25519 under a graph that says
    `Ed25519` errors at key parse and does no math, while the decoy does it, so the unknown id
    costs one verification more. Refusals are not
@@ -1478,8 +1576,8 @@ These are items to file once the decisions are made. None of them is code in thi
    [What the timing still shows](#what-the-timing-still-shows)). A caller who holds a valid
    signed package from some key also learns whether that key is trusted, and for which check
    (kind, source or publisher) it fails, which is no more than loading the package would show.
-   Without `urn:cap:trust:read` the set cannot be listed, but it **can** be enumerated one
-   candidate public key at a time. Options:
+   Without `urn:cap:trust:read` the set cannot be listed, but until (c) ships it **can** be
+   enumerated one candidate public key at a time. The options were:
    (a) the check stays open, with that difference of one signature verification stated here
    and in the check's documentation;
    (b) the check requires `urn:cap:trust:check`, which each consumer's binding holds, so only
@@ -1491,58 +1589,67 @@ These are items to file once the decisions are made. None of them is code in thi
    host, which never parses the signature graph (see
    [Why the signer id is inside the statement](#the-statement)). The check passes ikigai-sign
    the decoy template `urn:iki:trust:decoy:algorithm:` instead of a `key`, and ikigai-sign,
-   which parses the graph anyway, resolves the decoy for the graph's own `sig:algorithm`. A
+   which parses the graph anyway, resolves the decoy for the graph's own `sig:algorithm`,
+   spelled as the template's `{algorithm}` value: its algorithm id in lowercase ASCII (see
+   [Resource map](#resource-map)). A
    known id whose key's algorithm differs from the graph's would still error at key parse; under
    (c) ikigai-sign's mode also completes the math against the decoy for the graph's algorithm
    in that case, so the converse case costs the same too.
-   **Recommendation:** (c), with (a) as the stated state until ikigai-sign ships that mode.
-   (c) removes the difference where it arises, keeps the check usable by any loader without a
-   grant, and needs only an additive mode in ikigai-sign (follow-on item 16). (b) does not
-   remove the difference; it only narrows who can measure it, and every consumer binding would
-   still be able to. Until (c) ships, (a) is honest about the residue, and test 4 pins it.
-9. **A signer ceiling of nothing by default.** **Recommendation:** yes. A new entry's `ceiling`
-   defaults to empty, so trusting a publisher's authorship never also hands its work authority.
-   The operator widens it scope by scope, in the same file, where the trust decision is made.
-10. **A text statement rather than a signed graph of the bundle description.** Options:
-   (a) a short text statement that names the description file by its digest over exact bytes,
-   as here; (b) sign a canonical graph of the bundle description itself, the way core signs an
-   application document's canonical N-Triples. **Recommendation:** (a) for format 1. One
-   statement parser serves bundles, scripts and data-only arrangements. ikigai-sign signs
-   bytes, so (a) needs no canonical form, and the verifier hashes the description before it
-   parses it, so a malformed description is never read before it has been vouched for. Choose
-   (b) if bundle descriptions become RDF graphs that other tools query. Then a bundle follows
-   core's application-document pattern, and its statement is retired.
+   **Chosen: (c).** It removes the difference where it arises, keeps the check usable by any
+   loader without a grant, and needs only an additive mode in ikigai-sign (follow-on item 16).
+   Until that mode ships, (a) is the stated state: the check is open, the difference is stated
+   here and in the check's documentation, and test 4 pins it. **Rejected:** (b), which does
+   not remove the difference but only narrows who can measure it, and every consumer binding
+   would still be able to; and (a) as the lasting answer.
+9. **A signer ceiling of nothing by default. Decided by the owner, 2026-12-27.** A new entry's
+   `ceiling` defaults to empty, so trusting a publisher's authorship never also hands its work
+   authority. The operator widens it scope by scope, in the same file, where the trust decision
+   is made. **Rejected:** a default ceiling with any scope in it.
+10. **A text statement rather than a signed graph of the bundle description. Decided by the
+   owner, 2026-12-27: (a).** The options were (a) a short text statement that names the
+   description file by its digest over exact bytes, as here; (b) sign a canonical graph of the
+   bundle description itself, the way core signs an application document's canonical
+   N-Triples. Format 1 takes (a). One statement parser serves bundles, scripts and data-only
+   arrangements. ikigai-sign signs bytes, so (a) needs no canonical form, and the verifier
+   hashes the description before it parses it, so a malformed description is never read
+   before it has been vouched for. If bundle descriptions become RDF graphs that other tools
+   query, (b) is the path then: a bundle follows core's application-document pattern, and its
+   statement is retired. **Rejected for format 1:** (b).
 11. **What a removed or narrowed signer's ceiling term becomes for work that stays
-   published.** Options: (a) it stays what it was when the work was accepted, as a snapshot;
-   (b) it becomes empty, and the work stops. Either never widens. **Recommendation:** (a).
-   The publish was a person's act after review, and the snapshot matches how ikigai-script
-   already treats the publisher's holdings. Option (b) would let a routine rotation or a
-   narrowing silently break published work across the host. A removal that answers a leaked
-   key is followed by retiring what the key vouched for, and the removal report lists it.
-12. **The source is outside the signature.** Options: (a) the statement does not sign where
-   it may be fetched from, and the trust set limits sources per signer; (b) the statement
-   signs its sources. **Recommendation:** (a). Mirroring must not need a new signature, and
-   the operator, not the publisher, decides where this host fetches from.
-13. **Source matching.** Options: string prefixes; normalized forms with a segment boundary,
-   and equality for `git:` repositories. **Recommendation:** the second, as defined under
-   [Source matching](#source-matching). A raw prefix lets `…/ui-configs-evil` pass for
-   `…/ui-configs`.
-14. **The signer's identity.** Options: (a) a fingerprint of the key, with a publisher name the
-   operator assigns in the entry; (b) the publisher's own claimed name; (c) a key IRI, as
-   `--code-signer` uses. **Recommendation:** (a). The fingerprint is over a canonical
-   re-encoding that includes the algorithm and both halves of a hybrid key. The publisher is
-   the operator's word, because a key cannot be trusted to name itself, and a key IRI can be
-   repointed by whoever can write it (ikigai-lisp `src/lib.rs:823-825`).
-15. **Which act makes a signed bundle run.** Options: (a) an operator's Sink of
-   `urn:runtime:bundle:name:{name}`, which names the bundle and its source; (b) any bundle a
-   trusted signer places at a trusted source. **Recommendation:** (a). A signature proves
-   authorship and never publishes a program. Under (b), a signer could make code run on every
-   host that trusts it just by publishing.
-16. **A trust file that stops parsing.** Options: (a) treat it as no trust set and unload
-   everything signed-only at once; (b) keep the last good set for loaded work and refuse new
-   checks until the file parses. **Recommendation:** (b). Under (a), one typo unloads every
-   bundle and data-only arrangement on a live host. A broken file is not a decision to
-   distrust anyone. A removal is a decision, and it arrives as a file that parses.
+   published. Decided by the owner, 2026-12-27: (a).** The options were (a) it stays what it
+   was when the work was accepted, as a snapshot; (b) it becomes empty, and the work stops.
+   Either never widens. The term is a snapshot: the publish was a person's act after review,
+   and the snapshot matches how ikigai-script already treats the publisher's holdings. A
+   removal that answers a leaked key is followed by retiring what the key vouched for, and the
+   removal report lists it. **Rejected:** (b), which would let a routine rotation or a
+   narrowing silently break published work across the host.
+12. **The source is outside the signature. Decided by the owner, 2026-12-27: (a).** The
+   options were (a) the statement does not sign where it may be fetched from, and the trust
+   set limits sources per signer; (b) the statement signs its sources. Mirroring must not need
+   a new signature, and the operator, not the publisher, decides where this host fetches from.
+   **Rejected:** (b).
+13. **Source matching. Decided by the owner, 2026-12-27.** Normalized forms with a segment
+   boundary, and equality for `git:` repositories, as defined under
+   [Source matching](#source-matching). **Rejected:** string prefixes, under which
+   `…/ui-configs-evil` passes for `…/ui-configs`.
+14. **The signer's identity. Decided by the owner, 2026-12-27: (a).** The options were (a) a
+   fingerprint of the key, with a publisher name the operator assigns in the entry; (b) the
+   publisher's own claimed name; (c) a key IRI, as `--code-signer` uses. The fingerprint is
+   over a canonical re-encoding that includes the algorithm and both halves of a hybrid key.
+   The publisher is the operator's word. **Rejected:** (b), because a key cannot be trusted to
+   name itself; and (c), because a key IRI can be repointed by whoever can write it
+   (ikigai-lisp `src/lib.rs:823-825`).
+15. **Which act makes a signed bundle run. Decided by the owner, 2026-12-27: (a).** The options
+   were (a) an operator's Sink of `urn:runtime:bundle:name:{name}`, which names the bundle and
+   its source; (b) any bundle a trusted signer places at a trusted source. A signature proves
+   authorship and never publishes a program. **Rejected:** (b), under which a signer could make
+   code run on every host that trusts it just by publishing.
+16. **A trust file that stops parsing. Decided by the owner, 2026-12-27: (b).** The options
+   were (a) treat it as no trust set and unload everything signed-only at once; (b) keep the
+   last good set for loaded work and refuse new checks until the file parses. A broken file is
+   not a decision to distrust anyone. A removal is a decision, and it arrives as a file that
+   parses. **Rejected:** (a), under which one typo unloads every bundle and data-only
+   arrangement on a live host.
 17. **Rollback. Decided by the owner, 2026-12-22.** Rollback of a **data-only arrangement**
    is accepted in format 1. Such an arrangement loads from a source on a trusted signature with
    no pinned digest, so a source that holds an older signed copy can serve it again, and the
@@ -1558,36 +1665,44 @@ These are items to file once the decisions are made. None of them is code in thi
    accepted for each signer and name, and a lower one is `Conflict`. When the trigger is met, a ledger item is filed
    for it; this document files nothing. **Rejected for format 1:** a
    `sequence` field now, and an `expires` field.
-18. **The key is inline in the trust file.** Options: the key's PEM inside the entry; a key
-   IRI, as `--code-signer` uses. **Recommendation:** inline, so the only way to change a
-   trusted key is to change the trust set (ikigai-lisp `src/lib.rs:823-825`).
-19. **The check's answer is cached.** **Recommendation:** cache an accepted answer under the
-   `urn:iki:trust:signer` thread, keyed by every argument, and cache no refusal (see
-   [Caching](#caching)).
-20. **Hand edits to the file are allowed and watched.** **Recommendation:** yes. The host
-   watches the file, rereads it on change, and cuts the thread. A broken edit falls under
-   Decision 16.
-21. **How the ui-config note's `trust` list maps to signers. Not decided.** The note's policy
-   names whom it accepts as `trust = ["urn:iki:principal:name:design-team"]` (ui-config note,
-   section 4); this document names a signer by key fingerprint and gives it a publisher IRI.
-   Options: (a) the `trust` list names publishers: a signer counts for a ui-config only if its
-   entry's `publisher` is in the list, and the trust set's publisher IRIs are spelled
-   `urn:iki:principal:name:{name}`, replacing `urn:iki:publisher:name:{name}`; (b) the `trust`
-   list names signer ids directly; (c) the note drops its `trust` list, and the trust set's
-   `kinds` and `sources` alone decide. **Recommendation:** (a). The operator still binds each
-   key to a principal in one place, the trust set; the ui-config policy can only narrow it
-   (a principal with no entry trusted for `arrangement` matches nothing, and the list never
-   adds a key); and a person reads a principal name, not a fingerprint. It means one rename
-   in this document's examples and none in the note.
-22. **`~` in a `dir:` source. Not decided.** The note writes `dir:~/.ikigai/ui` (section 4);
-   this document needs an absolute path, because a `dir:` entry is canonicalized and compared.
-   Options: (a) the host expands a leading `~/` to the home directory of the user it runs as,
-   once, when it reads the policy, then canonicalizes the result as any `dir:` entry; `~user`
-   and a `~` anywhere else are refused; the trust-set file itself stays absolute-only;
-   (b) both files accept only absolute paths, and the note changes its example; (c) both
-   files expand `~` everywhere. **Recommendation:** (a). The policy file is per host and per
-   user, so `~` there is unambiguous at the moment it is read; the trust set is the shared
-   record of trust, and an entry in it should mean the same directory whoever reads it.
+18. **The key is inline in the trust file. Decided by the owner, 2026-12-27.** The key's PEM is
+   inside the entry, so the only way to change a trusted key is to change the trust set
+   (ikigai-lisp `src/lib.rs:823-825`). **Rejected:** a key IRI, as `--code-signer` uses, which
+   whoever can write that resource can repoint.
+19. **The check's answer is cached. Decided by the owner, 2026-12-27.** An accepted answer is
+   cached under the `urn:iki:trust:signer` thread, keyed by every argument, and no refusal is
+   cached (see [Caching](#caching)). **Rejected:** caching refusals, and caching an answer
+   under anything other than the trust set's thread.
+20. **Hand edits to the file are allowed and watched. Decided by the owner, 2026-12-27.** The
+   host watches the file, rereads it on change, and cuts the thread. A broken edit falls under
+   Decision 16. **Rejected:** forbidding hand edits, and reading the file only at start.
+21. **How the ui-config note's `trust` list maps to signers. Decided by the owner, 2026-12-27:
+   (a).** The note's policy names whom it accepts as
+   `trust = ["urn:iki:principal:name:design-team"]` (ui-config note, section 4); this document
+   names a signer by key fingerprint and gives it a publisher IRI. The options were: (a) the
+   `trust` list names publishers: a signer counts for a ui-config only if its entry's
+   `publisher` is in the list, and the trust set's publisher IRIs are spelled
+   `urn:iki:principal:name:{name}`, replacing the `urn:iki:publisher:name:{name}` of earlier
+   drafts; (b) the `trust` list names signer ids directly; (c) the note drops its `trust` list,
+   and the trust set's `kinds` and `sources` alone decide. Under (a), the operator still binds
+   each key to a principal in one place, the trust set; the ui-config policy can only narrow
+   it (a principal with no entry trusted for `arrangement` matches nothing, and the list never
+   adds a key); and a person reads a principal name, not a fingerprint. It meant one rename in
+   this document's examples and text, now made, and none in the note. **Rejected:** (b), which
+   puts fingerprints where a person reads names, and (c), which takes the narrowing away from
+   the ui-config policy.
+22. **`~` in a `dir:` source. Decided by the owner, 2026-12-27: (a).** The note writes
+   `dir:~/.ikigai/ui` (section 4); this document needs an absolute path, because a `dir:`
+   entry is canonicalized and compared. The options were: (a) the host expands a leading `~/`
+   to the home directory of the user it runs as, once, when it reads the policy, then
+   canonicalizes the result as any `dir:` entry; `~user` and a `~` anywhere else are refused;
+   the trust-set file itself stays absolute-only; (b) both files accept only absolute paths,
+   and the note changes its example; (c) both files expand `~` everywhere. The policy file is
+   per host and per user, so `~` there is unambiguous at the moment it is read; the trust set
+   is the shared record of trust, and an entry in it should mean the same directory whoever
+   reads it. **Rejected:** (b), which changes the note's example for no gain in the per-user
+   policy, and (c), which would let one trust-set entry mean different directories to
+   different users.
 23. **A signer entry's ceiling for an application document. Decided by the owner, 2026-12-22.** The ceiling is a term of the meet only for the kinds that load through a statement:
    bundles and scripts. For an application document, core's meet (declared, loader, host
    ceiling) stands unchanged, so signing never yields less authority than not signing, an
@@ -1595,36 +1710,35 @@ These are items to file once the decisions are made. None of them is code in thi
    changes only a draft's flag. **Rejected:** intersecting the signer entry's ceiling into an
    application document's authority, which would make an unsigned document, published by the
    same person, hold more than a signed one.
-24. **A file with an `app:Application` root and no program. Not decided.** Decision 4 makes a
-   ui-config that holds a program an application document. It does not make an application
-   document without a program a ui-config. Core's root may carry an `app:arrangement` (a
-   kernel topology), `app:Request` (a named sink or delete), `app:Lens` (a program or door),
-   `app:Need` and `app:authority` (ikigai-core `docs/design/application-document.md`,
-   section 1). If such a file were data-only here and an application document at core's door,
-   one file would have core's `b3:` version at one door and a `sha256:` statement digest at
-   the other. Each option below gives it exactly one identity. Options:
+24. **A file with an `app:Application` root and no program. Decided by the owner, 2026-12-27:
+   (a).** Decision 4 makes a ui-config that holds a program an application document. It does
+   not make an application document without a program a ui-config. Core's root may carry an
+   `app:arrangement` (a kernel topology), `app:Request` (a named sink or delete), `app:Lens` (a
+   program or door), `app:Need` and `app:authority` (ikigai-core
+   `docs/design/application-document.md`, section 1). If such a file were data-only here and an
+   application document at core's door, one file would have core's `b3:` version at one door
+   and a `sha256:` statement digest at the other. Each option gave it exactly one identity.
+   The options were:
    (a) **any file with an `app:Application` root takes core's path** and lands as a draft,
    program or not. Its one identity is core's `b3:` version over canonical N-Triples; it is
    never checked as an `arrangement` statement, and a statement served beside it is ignored.
    (b) **it is data-only only if it holds nothing but screens and setting defaults**: no
    `app:arrangement`, `app:Request`, `app:Lens`, `app:Need` or `app:authority`, and no term
-   outside the data-only list. This is satisfiable through step 3's root exemption: the root's
-   `rdf:type app:Application` and `app:name`, and the signature and status triples, are not
-   tested, so a file whose every other triple passes steps 4 and 5 meets it, once follow-on
-   item 11 puts the screen and setting-default terms on the list. Such a file's one identity is the `sha256:` statement digest,
-   and core's loader must refuse it (it is not an application document anywhere); a file
-   with any of those terms takes core's path, with core's `b3:` version only.
+   outside the data-only list. Such a file's one identity would have been the `sha256:`
+   statement digest, and core's loader would have had to refuse it.
    (c) **the four-marker rule**: any such file that holds none of `app:Program`,
-   `app:programs`, `app:language` and `app:answers` is data-only, identity `sha256:`, and core's loader must refuse every file the case test calls
-   data-only, including one with a topology, requests or authority.
-   **Recommendation:** (a). The root is the author saying "this is an application document",
-   and core already defines that document's identity, vocabulary check and draft; taking it at
-   its word means no file is ever offered at both doors, and nothing that can name a topology,
-   a request, a door or an authority can load on a signature alone. A data-only ui-config
-   loses nothing: it is written with the ui-config's own root (see [the case test](#the-case-test)),
-   not core's. (b) is safe but needs core's loader to know the ui-config rule and refuse a
-   valid core document; (c) lets a signed file that names a kernel topology and requests load
-   without a person's publish, against "never lets something skip a draft state".
+   `app:programs`, `app:language` and `app:answers` is data-only, identity `sha256:`, and
+   core's loader must refuse every file the case test calls data-only, including one with a
+   topology, requests or authority.
+   **Chosen: (a).** The root is the author saying "this is an application document", and core
+   already defines that document's identity, vocabulary check and draft; taking it at its word
+   means no file is ever offered at both doors, and nothing that can name a topology, a
+   request, a door or an authority can load on a signature alone. A data-only ui-config loses
+   nothing: it is written with the ui-config's own root (see [the case test](#the-case-test)),
+   not core's. **Rejected:** (b), which is safe but needs core's loader to know the ui-config
+   rule and refuse a valid core document; and (c), which lets a signed file that names a
+   kernel topology and requests load without a person's publish, against "never lets
+   something skip a draft state".
 25. **The names of the signer's key and of the bundle atom. Decided by the owner, 2026-12-22.**
    The key is its own type, `urn:iki:trust:key:signer:{id}`, a view partitioned by the signer
    id; the bundle atom is `urn:runtime:bundle:name:{name}`, under the `urn:runtime:bundle:` type
