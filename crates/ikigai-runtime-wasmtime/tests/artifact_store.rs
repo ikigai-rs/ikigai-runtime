@@ -821,9 +821,7 @@ async fn a_delete_cannot_remove_an_artifact_while_an_app_is_mounted_from_it() {
         );
         if let Ok(slot) = mounted {
             assert!(store.exists(&slot.digest()));
-            assert!(
-                sentence(&deleted.unwrap_err()).contains("in use by the mounted app `web`")
-            );
+            assert!(sentence(&deleted.unwrap_err()).contains("in use by the mounted app `web`"));
         }
     }
 }
