@@ -6,9 +6,9 @@
 //!
 //! The mapping, request side: the method picks the endpoint and verb through ikigai-http's
 //! `Method` table; the URL is `url=`; `Accept`, `Authorization`, `Range` and `If-Range` are their
-//! named arguments, `Content-Type` is `content_type=`, every other header goes to `headers=` as
-//! `Name: Value` lines, and a body is `content=`. Response side: a representation is a 200 with
-//! its media type as `Content-Type`; a `NotFound` is a 404 and a `Conflict` a 409 (answers, not
+//! named arguments. `Content-Type` is `content_type=` on body-capable methods; on GET and
+//! HEAD it goes to `headers=` as a `Name: Value` line, as do other headers. A body is `content=`.
+//! Response side: a representation is a 200 with its media type as `Content-Type`; a `NotFound` is a 404 and a `Conflict` a 409 (answers, not
 //! failures, to an HTTP client); a `Denied` is `HTTP-request-denied`; `Timeout` and `Unavailable`
 //! are the connection codes; anything else is an internal error carrying the message.
 
@@ -72,7 +72,7 @@ impl WasiHttpHooks for KernelHttp {
                         kernel_request =
                             kernel_request.with_arg("if_range", inline(value.as_bytes().to_vec()));
                     }
-                    "content-type" => {
+                    "content-type" if !matches!(method, Method::Get | Method::Head) => {
                         kernel_request = kernel_request
                             .with_arg("content_type", inline(value.as_bytes().to_vec()));
                     }
@@ -134,4 +134,100 @@ fn status(code: u16, body: Option<(String, Bytes)>) -> http::Response<WasiBody> 
                 .boxed_unsync(),
         )
         .expect("a status and an optional content type always build")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ikigai_core::{ReprType, Representation};
+    use ikigai_runtime::HostFuture;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingHost(Mutex<Option<Request>>);
+
+    impl HostResolver for RecordingHost {
+        fn resolve<'a>(&'a self, request: Request, _: &'a Capability) -> HostFuture<'a> {
+            *self.0.lock().unwrap() = Some(request);
+            Box::pin(async {
+                Ok(Representation::new(
+                    ReprType::new("text/plain"),
+                    b"true".to_vec(),
+                ))
+            })
+        }
+    }
+
+    fn check_method(method: &str, named: bool) {
+        let host = Arc::new(RecordingHost::default());
+        let mut bridge = KernelHttp {
+            host: host.clone(),
+            capability: Capability::root(),
+        };
+        let request = http::Request::builder()
+            .method(method)
+            .uri("https://example.com/")
+            .header("content-type", "text/plain")
+            .header("x-example", "kept")
+            .body(
+                Full::new(if named {
+                    Bytes::from_static(b"body")
+                } else {
+                    Bytes::new()
+                })
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+            )
+            .unwrap();
+        let (response, _) = futures::executor::block_on(Box::into_pin(bridge.send_request(
+            request,
+            None,
+            Box::new(async { Ok(()) }),
+        )))
+        .unwrap();
+        assert_eq!(response.status(), 200);
+        let request = host.0.lock().unwrap().take().unwrap();
+        assert_eq!(
+            request.target.as_str(),
+            format!("urn:http:{}", method.to_lowercase())
+        );
+        if named {
+            assert_eq!(request.args.get("content"), Some(&inline(b"body".to_vec())));
+            assert_eq!(
+                request.args.get("content_type"),
+                Some(&inline(b"text/plain".to_vec()))
+            );
+            assert_eq!(
+                request.args.get("headers"),
+                Some(&inline(b"x-example: kept\n".to_vec()))
+            );
+        } else {
+            assert!(!request.args.contains_key("content_type"));
+            let Some(ArgRef::Inline(headers)) = request.args.get("headers") else {
+                panic!("missing headers")
+            };
+            let headers = std::str::from_utf8(headers).unwrap();
+            assert!(headers
+                .lines()
+                .any(|line| line == "content-type: text/plain"));
+            assert!(headers.lines().any(|line| line == "x-example: kept"));
+        }
+    }
+
+    #[test]
+    fn get_preserves_content_type_as_header() {
+        check_method("GET", false);
+    }
+    #[test]
+    fn head_preserves_content_type_as_header() {
+        check_method("HEAD", false);
+    }
+    #[test]
+    fn post_keeps_named_content_type() {
+        check_method("POST", true);
+    }
+    #[test]
+    fn put_keeps_named_content_type() {
+        check_method("PUT", true);
+    }
 }
