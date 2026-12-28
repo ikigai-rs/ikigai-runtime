@@ -246,6 +246,11 @@ async fn reload_a_malformed_file_leaves_the_running_apps_and_says_why_once() {
 
     std::fs::write(&path, format!("{good}<urn:x> rt:name \"oops")).unwrap();
     assert!(watch.poll(&host).await.is_none());
+    assert!(
+        lines.lock().unwrap().is_empty(),
+        "read once is not yet settled"
+    );
+    assert!(watch.poll(&host).await.is_none());
     assert!(watch.poll(&host).await.is_none());
     let said = lines.lock().unwrap().clone();
     assert_eq!(said.len(), 1, "said once: {said:?}");
@@ -266,6 +271,7 @@ async fn reload_a_malformed_file_leaves_the_running_apps_and_says_why_once() {
     // the app that would have been added is not, and math still runs.
     let missing = format!("{PREFIXES}{}{}", app("math", ADD, ""), app("gone", MUL, ""));
     std::fs::write(&path, &missing).unwrap();
+    assert!(watch.poll(&host).await.is_none());
     assert!(watch.poll(&host).await.is_none());
     let said = lines.lock().unwrap().clone();
     assert!(
@@ -292,6 +298,10 @@ async fn reload_a_file_replaced_by_rename_is_read_anew() {
     let staged = dir.join(".apps.ttl.swp");
     std::fs::write(&staged, format!("{PREFIXES}{}", app("math", MUL, ""))).unwrap();
     std::fs::rename(&staged, &path).unwrap();
+    assert!(
+        watch.poll(&host).await.is_none(),
+        "applied on the second look"
+    );
     let changes = watch.poll(&host).await.expect("applied");
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(
@@ -414,4 +424,25 @@ fn the_shape_parses_and_names_every_term_the_reader_takes() {
             "the shape has no sh:path rt:{term}: {paths:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_half_written_file_that_parses_is_not_applied() {
+    let dir = scratch("partial");
+    let store = store_with(&dir, &[ADD]);
+    let (log, _) = kept_log();
+    let host = Host::new(store, ConfigGrants::default(), log).unwrap();
+    let path = dir.join("apps.ttl");
+    let good = format!("{PREFIXES}{}", app("math", ADD, ""));
+    std::fs::write(&path, &good).unwrap();
+    host.load(&good).await.unwrap();
+    let mut watch = Watch::new(DeclarationFile::bind(&path).unwrap(), &good);
+    // An editor truncated the file and has not written it yet: an empty file parses, as a
+    // declaration with no apps, and must not stop math.
+    std::fs::write(&path, "").unwrap();
+    assert!(watch.poll(&host).await.is_none());
+    std::fs::write(&path, &good).unwrap();
+    assert!(watch.poll(&host).await.is_none());
+    assert!(watch.poll(&host).await.is_none());
+    assert_eq!(host.running().len(), 1, "math kept running");
 }

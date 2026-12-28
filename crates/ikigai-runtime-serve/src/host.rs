@@ -511,6 +511,8 @@ impl DeclarationFile {
 pub struct Watch {
     file: DeclarationFile,
     last: Option<blake3::Hash>,
+    /// Bytes read once but not yet twice: a file still being written is not applied.
+    pending: Option<blake3::Hash>,
     last_problem: Option<String>,
 }
 
@@ -520,11 +522,13 @@ impl Watch {
         Watch {
             file,
             last: Some(blake3::hash(applied.as_bytes())),
+            pending: None,
             last_problem: None,
         }
     }
 
-    /// Look once. Returns what changed when a new declaration was applied.
+    /// Look once. Returns what changed when a new declaration was applied. A change is applied
+    /// on the second look that reads the same bytes, so a half-written file never is.
     pub async fn poll(&mut self, host: &Host) -> Option<Vec<String>> {
         let text = match self.file.read().await {
             Ok(text) => text,
@@ -535,8 +539,17 @@ impl Watch {
         };
         let hash = blake3::hash(text.as_bytes());
         if self.last == Some(hash) {
+            self.pending = None;
             return None;
         }
+        // Settled: the same bytes on two looks in a row. A file written in place is read partway
+        // through its write, and a partial file can parse (an empty one is a declaration with no
+        // apps), so a change is applied only once it reads the same twice.
+        if self.pending != Some(hash) {
+            self.pending = Some(hash);
+            return None;
+        }
+        self.pending = None;
         self.last = Some(hash);
         match host.load(&text).await {
             Ok(changes) => {
