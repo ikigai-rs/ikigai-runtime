@@ -1,0 +1,98 @@
+# The runtime's terms in a declaration: what `ikigai-runtime serve` reads beyond core's `ik:`.
+# A PROPOSAL (ledger #5316): nothing here changes core. Every other triple in a declaration is
+# core's arrangement (the routes) and is read by core's bounded reader.
+#
+# The reader (`crates/ikigai-runtime-serve/src/declaration.rs`) refuses anything this shape
+# refuses, and more: a digest that is not `blake3:` and 64 lowercase hex, a write outside the
+# app's own `urn:runtime:app:{name}:`, an import bound twice, and any term not listed here.
+
+@prefix rt:   <https://ikigai-rs.dev/ns/runtime#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+rt:App a rdfs:Class ;
+    rdfs:comment "One app a host runs: a component, by digest, with its bindings and its ceiling." .
+rt:Import a rdfs:Class ;
+    rdfs:comment "One import of the component, bound to a kernel request." .
+rt:EndpointWorld rdfs:comment "The `endpoint` world: no WASI authority, whatever the caller holds." .
+rt:AppWorld rdfs:comment "The `app` world: the WASI the app's grant unlocks, built per call." .
+rt:Source rdfs:comment "The Source verb." .
+rt:Sink rdfs:comment "The Sink verb." .
+rt:Exists rdfs:comment "The Exists verb." .
+rt:Delete rdfs:comment "The Delete verb." .
+
+rt:AppShape a sh:NodeShape ;
+    sh:targetClass rt:App ;
+    sh:nodeKind sh:IRI ;
+    sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
+    sh:property [
+        sh:path rt:name ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:pattern "^[^:/?#%]+$" ;
+        sh:description "The mount name: one name segment, `{app}` in urn:runtime:app:{app}:." ;
+    ] ;
+    sh:property [
+        sh:path rt:artifact ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:pattern "^blake3:[0-9a-f]{64}$" ;
+        sh:description "The component, by pinned digest, from the host's artifact store." ;
+    ] ;
+    sh:property [
+        sh:path rt:bundle ;
+        sh:maxCount 0 ;
+        sh:message "Signed bundles are not supported yet; name the artifact by its digest with rt:artifact." ;
+    ] ;
+    sh:property [
+        sh:path rt:world ;
+        sh:maxCount 1 ;
+        sh:in ( rt:EndpointWorld rt:AppWorld ) ;
+        sh:description "The world; rt:EndpointWorld when not stated." ;
+    ] ;
+    sh:property [
+        sh:path rt:import ;
+        sh:node rt:ImportShape ;
+        sh:description "An import binding. Every import other than the kernel and WASI must be bound, or the mount is refused." ;
+    ] ;
+    sh:property [
+        sh:path rt:write ;
+        sh:nodeKind sh:IRI ;
+        sh:description "A projected export that is a write (a Sink). WIT has no effect annotation, so writes are declared, never guessed." ;
+    ] ;
+    sh:property [
+        sh:path rt:pure ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:description "Whether an app-world export is a pure function of its inputs; false when not stated." ;
+    ] ;
+    sh:property [
+        sh:path rt:ceiling ;
+        sh:datatype xsd:string ;
+        sh:pattern "^urn:cap:" ;
+        sh:description "A scope the app may hold at most. It grants nothing: the app holds the least of this ceiling, the config home's grant and the caller. No ceiling holds nothing." ;
+    ] .
+
+rt:ImportShape a sh:NodeShape ;
+    sh:targetClass rt:Import ;
+    sh:closed true ;
+    sh:property [
+        sh:path rt:function ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:pattern "^[^@]+/[^@]+\\.[^@.]+$" ;
+        sh:description "`<namespace>:<package>/<interface>.<function>`, without a version." ;
+    ] ;
+    sh:property [
+        sh:path rt:verb ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( rt:Source rt:Sink rt:Exists rt:Delete ) ;
+    ] ;
+    sh:property [
+        sh:path rt:target ;
+        sh:nodeKind sh:IRI ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:description "The IRI the request is issued to, under the app's capability clamped by the caller's." ;
+    ] .

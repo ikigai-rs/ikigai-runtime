@@ -92,7 +92,7 @@ impl ComponentSpace {
     }
 
     /// Every endpoint this mount answers with, each one Arc for the mount's life.
-    pub(crate) fn endpoints(&self) -> impl Iterator<Item = &Arc<dyn Endpoint>> {
+    pub fn endpoints(&self) -> impl Iterator<Item = &Arc<dyn Endpoint>> {
         self.endpoints.values()
     }
 

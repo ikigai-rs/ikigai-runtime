@@ -38,12 +38,14 @@ authority by being jailed, and fuel, epoch and memory budgets refuse as `OverBud
 | **`ikigai-runtime-wasmtime`** | both tiers on wasmtime: the core-module tier (three conventions, `JailTransport`), the component tier (`ComponentEngine`, `ComponentSpace`, the two worlds, projection, import binding, `wasi:http` through the kernel), a fresh `Store` per call, fuel · epoch · memory from `Limits` (or an epoch-only engine), and the R-D10 error mapping. |
 | **`ikigai-runtime-wit`** | the `ikigai:runtime@0.1.0` WIT package (the `kernel` import, the `endpoint-api` export, the `endpoint` and `app` worlds), with tests that it parses, holds those interfaces, and that the copies the host and guest bindings are generated from are identical to it. |
 | **`ikigai-runtime-guest`** | the Rust guest SDK: the core-module (J2) guest ABI on `ikigai-module-abi`, and wit-bindgen bindings for the `endpoint` world (synchronous p2). |
+| **`ikigai-runtime-serve`** | the `ikigai-runtime` binary: `serve`, `check`, `list` and `add`, running apps from a Turtle declaration with authority from the config home only, reloaded live. |
 | **`fixtures/`** | guest crates built in CI: the J2 guest, a WASI p1 command, an `endpoint`-world component, a stock component projected export by export, and R1's probe as a component. wasm32 only — excluded from the native workspace, built by `ikigai-runtime-wasmtime`'s build.rs behind the `jail-fixtures` feature. |
 
 ## Status
 
-R3a: the scaffold and the core-module tier. R3b: the component tier and the probe table. Bundles,
-signing and the shell (R3c), and the first apps (R4, R5) follow. Nothing here runs anyone else's
+R3a: the scaffold and the core-module tier. R3b: the component tier and the probe table. R3c so far:
+the artifact store, app replace and apps run from a declaration; bundles, signing and the shell,
+and the first apps (R4, R5) follow. Nothing here runs anyone else's
 code yet; the clamp, signing and a red-team round come first (R-D20).
 
 ## The artifact store and app replace (R3c, part 1)
@@ -89,6 +91,89 @@ Measured (release build, Intel i7-11800H, Linux; `cargo test --release -p ikigai
 cold and 60 µs with the compiled form in the disk cache. The compile runs on the async thread
 that asked for the replace: a cold replace of a 3.6 MB component paused the other calls that
 thread serves for 440 ms. The store checks no signature: it is for the host's own code.
+
+## Run apps from a declaration (R3c, part 2)
+
+`ikigai-runtime` (the crate `ikigai-runtime-serve`) runs one or more apps from a Turtle file, with
+no Rust to write. Editing the file changes the running host.
+
+```text
+ikigai-runtime serve <declaration> [--socket PATH] [--store DIR] [--config-home DIR] [--poll-ms N]
+ikigai-runtime check <declaration> [--store DIR] [--config-home DIR]
+ikigai-runtime list <declaration> [--store DIR]
+ikigai-runtime add <file> [--store DIR]
+```
+
+- **`serve`** mounts every declared app and serves the kernel on a **local socket** only
+  (ikigai-ipc; owner-only, `0600`). The default is `<runtime dir>/ikigai/runtime.sock`. There is
+  no network door.
+- **`check`** validates the declaration and prints, per app, what the declaration asks for, what
+  the config home grants and what the app would hold. It runs nothing and compiles nothing.
+- **`list`** prints one line per declared app: its digest, world and whether the store holds it.
+- **`add`** puts a component into the artifact store (by default `~/.ikigai/runtime-artifacts`)
+  and prints its digest.
+
+**The declaration** names, per app (`rt:App`): its name, the artifact by pinned digest
+(`rt:artifact`), the world (`rt:EndpointWorld` or `rt:AppWorld`), its import bindings
+(`rt:import`), which exports are writes (`rt:write`), whether it is pure (`rt:pure`) and its grant
+**ceiling** (`rt:ceiling`). Routes are core's own `ik:` arrangement in the same file, read by
+core's bounded reader and built over the endpoints the apps project. The terms and their SHACL
+shape are in [`crates/ikigai-runtime-serve/shapes/declaration.shacl.ttl`](crates/ikigai-runtime-serve/shapes/declaration.shacl.ttl).
+A signed bundle (`rt:bundle`) is refused: signed bundles are not supported yet.
+
+**Authority never comes from the declaration.** Grants live in the config home, in
+`<config home>/runtime-grants.json` (`{"app": ["urn:cap:…"]}`), read at start. What an app
+holds is the least of the config home's grant, the declaration's ceiling and the caller: the
+declaration can only narrow. An app with a grant but no declaration, and a declared app with no
+grant, each get one line at start; an app with no grant runs with none.
+
+**Reload.** The file is read through the kernel (`urn:file:{name}`, served by ikigai-fs from its
+directory) and looked at every `--poll-ms` (500 by default), so a file an editor replaces by a
+rename is read anew. A changed file is validated whole (parsed, every changed app loaded,
+compiled, bound and projected, the routes built), then applied, and the answers of every app that
+changed or left are cut. A file that does not validate leaves the running apps as they are and
+the reason is logged once.
+
+**Limits.** A declaration is at most 1 MiB, 65,536 triples and 256 apps; the routes are held to
+core's depth (48), node (65,536) and text bounds. Each is refused whole, never read partway.
+
+### Example
+
+This runs the `comp-calc` fixture (`fixtures/comp-calc`, built for `wasm32-wasip2`). The test
+`the_readme_example_runs_comp_calc_end_to_end` in `crates/ikigai-runtime-serve/tests/cli.rs` runs
+these steps and this file.
+
+```sh
+DIGEST=$(ikigai-runtime add comp_calc.wasm --store store)
+mkdir -p config
+echo '{"calc": ["urn:cap:host:read:name"]}' > config/runtime-grants.json
+```
+
+<!-- serve-example: apps.ttl -->
+```turtle
+@prefix rt: <https://ikigai-rs.dev/ns/runtime#> .
+
+<urn:example:app:calc> a rt:App ;
+    rt:name "calc" ;
+    rt:artifact "${DIGEST}" ;
+    rt:world rt:EndpointWorld ;
+    rt:import [
+        rt:function "acme:calc/lookup.find" ;
+        rt:verb rt:Source ;
+        rt:target <urn:geo:find>
+    ] ;
+    rt:write <urn:runtime:app:calc:calc:save> ;
+    rt:ceiling "urn:cap:host:read:name", "urn:cap:net:example.com" .
+```
+
+```sh
+ikigai-runtime check apps.ttl --store store --config-home config
+ikigai-runtime serve apps.ttl --store store --config-home config --socket runtime.sock
+```
+
+`check` prints, among its lines, `Holds before any caller: urn:cap:host:read:name` and
+`Asked for but not granted, so not held: urn:cap:net:example.com`. A client on the socket then
+asks `urn:runtime:app:calc:calc:add` with `a=2` and `b=40` and is answered `42`.
 
 ## Pooling allocator decision (R-D7)
 

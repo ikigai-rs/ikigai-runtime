@@ -1,0 +1,47 @@
+[package]
+name = "ikigai-runtime-serve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The ikigai-runtime binary: run apps from a Turtle declaration (artifact by digest, world, import bindings, writes, routes and grant ceilings), with authority from the config home only, reloaded live when the file changes."
+keywords = ["ikigai", "wasm", "runtime", "turtle", "capability"]
+categories = ["wasm", "command-line-utilities"]
+include = ["src/**/*.rs", "build.rs", "shapes/**/*.ttl", "README.md", "../../LICENSE-*"]
+
+[[bin]]
+name = "ikigai-runtime"
+path = "src/bin/ikigai-runtime.rs"
+
+[dependencies]
+ikigai-runtime = { path = "../ikigai-runtime", version = "0.5.0" }
+ikigai-runtime-wasmtime = { path = "../ikigai-runtime-wasmtime", version = "0.5.0" }
+# Core's bounded declaration reader (`Topology::from_turtle`, `build`, `Registry`): the routes of a
+# declaration are read by it, never by a second reader. `declare` is the feature that brings it.
+ikigai-core = { workspace = true, features = ["declare"] }
+# The declaration file is read through the kernel as a bound file (`urn:file:{path}`).
+ikigai-fs = "0.7.0"
+# The local socket the host serves on, and the client the tests dial it with.
+ikigai-ipc = "0.8.2"
+# The Turtle tokenizer core's reader already links: the file is split into the runtime's own
+# terms and the arrangement, and the arrangement goes to core as N-Triples.
+oxttl = "0.2.3"
+oxrdf = "0.3"
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+
+[features]
+# The end-to-end test that runs `fixtures/comp-calc` through the binary. The build script builds
+# the fixture only under this feature (as `ikigai-runtime-wasmtime`'s does), so the default build
+# needs no wasm toolchain.
+jail-fixtures = []
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+# The client side of the socket, for the tests that dial `serve`.
+ikigai-resolve = "0.8.1"

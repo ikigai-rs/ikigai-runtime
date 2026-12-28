@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Run apps from a Turtle declaration, reloaded live** (R3c part 2, ledger #5316). New crate
+  `ikigai-runtime-serve` with the `ikigai-runtime` binary: `serve <declaration>` mounts every app
+  the file names and serves the kernel on a local socket (ikigai-ipc, owner-only; no network
+  door), `check` validates the file and prints what each app would hold, running nothing, `list`
+  prints one line per app, and `add` puts a component in the artifact store and prints its
+  digest. The declaration's own terms (`rt:App`, `rt:artifact`, `rt:world`, `rt:import`,
+  `rt:write`, `rt:pure`, `rt:ceiling`) are proposed with a SHACL shape in
+  `crates/ikigai-runtime-serve/shapes/declaration.shacl.ttl`; routes are core's `ik:`
+  arrangement, read by core's bounded reader and built over the apps' projected endpoints. No
+  authority comes from the file: an app holds the least of `<config home>/runtime-grants.json`,
+  its declared ceiling and the caller, and an app with no grant runs with none. A changed file is
+  validated whole, then applied, cutting the answers of every app that changed or left; a file
+  that does not validate changes nothing and is logged once. `rt:bundle` is refused: signed
+  bundles are not supported yet. `ComponentSpace::endpoints` is now public, so a host can
+  register a mount's endpoints with core's `Registry`.
+  The binary's crate links ikigai-ipc 0.8.2, whose ikigai-wire 0.8.2 asks for postcard's default
+  features, so `heapless` 0.7.17 (RUSTSEC-2026-0574 to -0582) and `atomic-polyfill` 1.0.3
+  (RUSTSEC-2023-0089) are resolved again, for this binary only: the library crates' graphs are
+  unchanged. The fix is `default-features = false` on ikigai-wire's postcard dependency.
+  Upgrade: nothing to migrate; the library crates change only by `ComponentSpace::endpoints`
+  becoming public.
+
 - **Serve artifacts by digest, and replace a running app without a restart** (R3c part 1,
   ledger #5315). New in `ikigai-runtime-wasmtime`: `ArtifactStore` and `ArtifactSpace` serve
   `urn:runtime:artifact:{digest}` and `urn:runtime:artifact` from a directory in the host's state
