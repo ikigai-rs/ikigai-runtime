@@ -490,9 +490,15 @@ async fn host_call_pump(
                 request,
                 capability: claimed,
             }) => {
-                let effective = caller.data().session_cap.clamp(&claimed);
+                let effective = crate::artifact_store::strip_artifact_scopes(
+                    &caller.data().session_cap.clamp(&claimed),
+                );
                 let host = Arc::clone(&caller.data().host);
-                host_answer(host.resolve(request, &effective).await)
+                // Not even a root grant lets a guest reach the artifact store (ledger #5315).
+                match crate::artifact_store::refuse_guest(&request) {
+                    Err(refused) => host_answer(Err(refused)),
+                    Ok(()) => host_answer(host.resolve(request, &effective).await),
+                }
             }
             Ok(_) => ModuleCall::HostResult(Err("host_call: expected a HostCall".to_string())),
             Err(e) => ModuleCall::HostError(ModuleError::InvalidArgument {

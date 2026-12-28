@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Serve artifacts by digest, and replace a running app without a restart** (R3c part 1,
+  ledger #5315). New in `ikigai-runtime-wasmtime`: `ArtifactStore` and `ArtifactSpace` serve
+  `urn:runtime:artifact:{digest}` and `urn:runtime:artifact` from a directory in the host's state
+  (write-once, hash-checked, temporary file then rename, a stated size limit), through two
+  endpoints whose contracts declare each verb, its inputs, outputs and scope:
+  `urn:cap:runtime:artifact:read` and `urn:cap:runtime:artifact:write`. Both are stripped from
+  every app's grant, a guest's request for the set is refused under any grant, and the store
+  refuses a root capability, so no app reaches it through an alias or a composition. A Sink
+  takes its bytes in `content`. A damaged artifact is replaced by adding it again, and the list
+  shows it as damaged. `AppSlot` mounts an app from the store and replaces it by digest while it
+  runs; `replace_and_cut` also renews the kernel's list of actions. A mount or replace that is
+  dropped before it finishes (a host's timeout) or panics gives back the app name and the
+  digest it marked, so the name can be mounted and the digest deleted without a restart. Each
+  verb's summary says the scope it needs must be named and that a root capability is refused.
+  `ComponentEngine::forget` drops an in-memory compiled form.
+- **The compiled-form cache is named by BLAKE3** (ledger #5315). `compat_hash` was Rust's
+  `DefaultHasher` over wasmtime's compatibility hash, which may change between Rust releases; it
+  is now a BLAKE3 digest over that hash and the wasmtime line (`wasmtime-50-b3-{32 hex}`).
+  Upgrade: entries under the old directories (`wasmtime-50-{16 hex}`) are misses and are
+  compiled again once; they are never read again and are not removed automatically, so a host
+  may delete them.
+
 - **WASI HTTP Content-Type on GET and HEAD** (ledger #5336). The bridge now sends the
   guest’s header through the declared `headers` argument instead of the undeclared
   `content_type` argument. This preserves the header and remains compatible with kernels that

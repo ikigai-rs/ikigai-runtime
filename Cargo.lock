@@ -974,6 +974,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+ "wat",
  "wit-parser 0.261.0",
 ]
 

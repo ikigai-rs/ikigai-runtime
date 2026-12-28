@@ -46,6 +46,50 @@ R3a: the scaffold and the core-module tier. R3b: the component tier and the prob
 signing and the shell (R3c), and the first apps (R4, R5) follow. Nothing here runs anyone else's
 code yet; the clamp, signing and a red-team round come first (R-D20).
 
+## The artifact store and app replace (R3c, part 1)
+
+`ArtifactStore` keeps the host's own artifacts in a directory, each file named by its digest
+(`blake3:` and 64 lowercase hex). `ArtifactSpace` serves them through two endpoints, each with a
+declared contract: `urn:runtime:artifact:{digest}` (Source, Sink, Exists, Delete; the digest is
+the binding `digest`) and `urn:runtime:artifact`, the list of what is held. Meta is the
+kernel's, answered from those contracts, and `urn:kernel:actions` offers each verb to a caller
+holding its scope.
+
+- **Writes.** A Sink takes its bytes in `content`, as every ikigai write. Bytes that do not hash
+  to the name, are over the size limit (64 MiB by default, `with_max_bytes`) or are not a
+  component or core module (binary or WAT text, comments allowed before it) are
+  `InvalidArgument`; a compiled form (`.cwasm`) is refused. A body that is not inline is read
+  only up to the limit. Writes go to a temporary file, then a rename; temporary files a crash
+  left behind are removed when the store opens. Bytes already held change nothing; a file
+  damaged on disk is replaced by adding it again.
+- **The list** shows each artifact's digest, size and kind, and a damaged one as damaged, with
+  its digest. Each file is read and hashed once, then only when its size or modification time
+  changes. Measured (release build, Intel i7-11800H, Linux): 50 artifacts of 5 MiB took 80 ms
+  the first time and 85 µs after
+  (`cargo test --release -p ikigai-runtime-wasmtime --test artifact_store measure_the_list -- --ignored --nocapture`).
+- **Capabilities.** Reading needs `urn:cap:runtime:artifact:read`, adding or removing
+  `urn:cap:runtime:artifact:write`, declared per verb and enforced by the kernel. The store
+  also wants the scope **named**: a root capability is refused, so an app with a root ceiling,
+  called by root, cannot reach the store through a host's alias or a composition. A host reads
+  and writes the store under `Capability::scoped([ARTIFACT_READ, ARTIFACT_WRITE])`. Neither scope
+  reaches a guest, and a guest's own request for the set is refused under any grant.
+
+`AppSlot` mounts an app from the store and replaces it with another digest while it runs: load,
+check, compile, bind and project come first, then the name moves. Calls in flight finish on the
+old artifact, and a failed step leaves the old one answering and names the step.
+`replace_and_cut` also cuts the kernel's cached answers of the old app and renews its list of
+actions; a plain `replace` leaves both as they were. The digest is marked in use before it is
+loaded, so a Delete of it is `Conflict`, naming the app, from the start of the mount or replace.
+A mount or replace dropped before it finishes (a host's timeout) or that panics gives the mark
+and the app name back.
+One slot per app name on one store. One process opens a store directory at a time.
+
+Measured (release build, Intel i7-11800H, Linux; `cargo test --release -p ikigai-runtime-wasmtime
+--test artifact_store measure -- --nocapture`): a replace of a small WAT component took 11 ms
+cold and 60 µs with the compiled form in the disk cache. The compile runs on the async thread
+that asked for the replace: a cold replace of a 3.6 MB component paused the other calls that
+thread serves for 440 ms. The store checks no signature: it is for the host's own code.
+
 ## Pooling allocator decision (R-D7)
 
 The runtime keeps pooling **off** and reuses `InstancePre` with Wasmtime's default on-demand
