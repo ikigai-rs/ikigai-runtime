@@ -25,6 +25,7 @@
 //! the guest itself sees a synchronous call (wasmtime fibers; `Config::async_support` is a no-op
 //! in wasmtime 50 and is never called).
 
+pub mod artifact_store;
 mod bridge;
 mod budget;
 pub mod compiled_cache;
@@ -33,6 +34,11 @@ mod core_tier;
 mod transport;
 pub mod wasi;
 
+pub use artifact_store::{
+    parse_digest, AppSlot, ArtifactKind, ArtifactSpace, ArtifactStore, Held, ReplaceError,
+    ReplaceReport, ReplaceStep, ARTIFACT_READ, ARTIFACT_SET, ARTIFACT_WRITE, BODY_ARG,
+    DEFAULT_MAX_ARTIFACT_BYTES,
+};
 pub use budget::Metering;
 pub use compiled_cache::{CacheOutcome, CompiledCache, Origin};
 pub use core_tier::{detect_convention, Compiled, SessionStdioSink, WasmtimeCoreEngine};
@@ -42,10 +48,40 @@ pub use wasi::{SessionStdio, SESSION_STDIO_CAPACITY};
 
 use ikigai_runtime::loader::EngineCompatHash;
 
-/// The engine-compatibility hash a compiled form is keyed by (R-D7), as a stable string.
+/// The wasmtime line this crate is pinned to (R-D17), named in every compatibility hash.
+/// wasmtime's own compatibility hash already folds in its full version (its `module_version`).
+pub(crate) const WASMTIME_LINE: &str = "50";
+
+/// The engine-compatibility hash a compiled form is keyed by (R-D7), as a stable string: a
+/// BLAKE3 digest over wasmtime's precompile-compatibility hash and the wasmtime line. Before
+/// 0.5.x this was Rust's `DefaultHasher`, whose algorithm may change between Rust releases;
+/// compiled files under the old name (`{cache}/wasmtime-50-{16 hex}/`) are misses, recompiled
+/// under the new one, and never read again. They are not removed automatically: a host may
+/// delete those directories at any time.
 pub(crate) fn compat_hash(engine: &wasmtime::Engine) -> EngineCompatHash {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::Hash;
+    let mut hasher = Blake3Hasher(blake3::Hasher::new());
+    hasher.0.update(b"ikigai-runtime compat v2\0wasmtime ");
+    hasher.0.update(WASMTIME_LINE.as_bytes());
+    hasher.0.update(b"\0");
     engine.precompile_compatibility_hash().hash(&mut hasher);
-    EngineCompatHash::new(format!("wasmtime-50-{:016x}", hasher.finish()))
+    EngineCompatHash::new(format!(
+        "wasmtime-{WASMTIME_LINE}-b3-{}",
+        &hasher.0.finalize().to_hex()[..32]
+    ))
+}
+
+/// A `Hasher` that feeds every byte it is given to BLAKE3, so the digest depends only on what
+/// the `Hash` impl writes, never on the standard library's hashing algorithm.
+struct Blake3Hasher(blake3::Hasher);
+
+impl std::hash::Hasher for Blake3Hasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        let digest = self.0.finalize();
+        u64::from_le_bytes(digest.as_bytes()[..8].try_into().expect("eight bytes"))
+    }
 }

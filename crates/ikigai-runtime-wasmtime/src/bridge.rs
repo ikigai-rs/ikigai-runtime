@@ -30,6 +30,11 @@ pub(crate) struct BridgeResolver {
 
 impl HostResolver for BridgeResolver {
     fn resolve<'a>(&'a self, request: Request, capability: &'a Capability) -> HostFuture<'a> {
+        // Not even a root grant lets a guest read, add or remove an artifact: the store is the
+        // host's alone (ledger #5315).
+        if let Err(refused) = crate::artifact_store::refuse_guest(&request) {
+            return Box::pin(async move { Err(refused) });
+        }
         let (reply, answer) = oneshot::channel();
         let sent = self.tx.unbounded_send(Pending {
             request,

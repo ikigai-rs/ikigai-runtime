@@ -1,6 +1,7 @@
 //! The component engine: compile and cache components, mount one as an app, and run one call in
 //! a fresh `Store` with the WASI its world and grants allow.
 
+use crate::artifact_store::ReplaceStep;
 use crate::compiled_cache::{CacheOutcome, CompiledCache, Origin};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -237,6 +238,18 @@ impl ComponentEngine {
         Ok((component, outcome))
     }
 
+    /// Drop the in-memory compiled form of `digest` under this engine (what an [`AppSlot`]
+    /// replace cuts when no mount uses it any more). The host's on-disk cache keeps its entry.
+    ///
+    /// [`AppSlot`]: crate::AppSlot
+    pub fn forget(&self, digest: &ikigai_runtime::ArtifactDigest) {
+        self.inner
+            .compiled
+            .lock()
+            .expect("the compiled cache")
+            .retain(|key, _| &key.digest != digest);
+    }
+
     /// How many compiled forms the cache holds.
     pub fn cached(&self) -> usize {
         self.inner
@@ -255,14 +268,28 @@ impl ComponentEngine {
         artifact: &Artifact,
         config: AppConfig,
     ) -> Result<ComponentSpace, Error> {
+        self.mount_stepped(artifact, config)
+            .await
+            .map_err(|(_, e)| e)
+    }
+
+    /// [`mount`](Self::mount), saying which step refused: what an [`AppSlot`] replace reports.
+    ///
+    /// [`AppSlot`]: crate::AppSlot
+    pub(crate) async fn mount_stepped(
+        &self,
+        artifact: &Artifact,
+        config: AppConfig,
+    ) -> Result<ComponentSpace, (ReplaceStep, Error)> {
+        use ReplaceStep::{Bind, Check, Compile, Project};
         let name = config.app.as_str();
         if name.is_empty() || name.contains(':') || ikigai_core::encode_name(name) != name {
-            return Err(Error::InvalidArgument {
+            return Err((Check, Error::InvalidArgument {
                 name: "app".into(),
                 detail: format!(
                     "`{name}` is not one name segment; a mount answers under urn:runtime:app:{{app}}:"
                 ),
-            });
+            }));
         }
         // A jail root of `/` (or one that resolves to it through a link) would serve the whole
         // disk behind any fs grant: refused when the host configures it, not on the first call.
@@ -276,19 +303,31 @@ impl ComponentEngine {
                         .as_deref()
                         .map_or(Ok(()), |c| check_jail_root_path(c).map(|_| ()))
                 })
-                .map_err(|detail| Error::InvalidArgument {
-                    name: "fs_root".into(),
-                    detail,
+                .map_err(|detail| {
+                    (
+                        Check,
+                        Error::InvalidArgument {
+                            name: "fs_root".into(),
+                            detail,
+                        },
+                    )
                 })?;
         }
-        let component = self.compile(artifact).map_err(|e| Error::InvalidArgument {
-            name: "artifact".into(),
-            detail: e.to_string(),
+        let component = self.compile(artifact).map_err(|e| {
+            (
+                Compile,
+                Error::InvalidArgument {
+                    name: "artifact".into(),
+                    detail: e.to_string(),
+                },
+            )
         })?;
         let engine = &self.inner.engine;
-        let imports = classify_imports(engine, &component, &config.bindings)?;
+        let imports =
+            classify_imports(engine, &component, &config.bindings).map_err(|e| (Bind, e))?;
         let docs = docs_of(artifact.bytes());
-        let (funcs, skipped) = project(engine, &component, &config.app, &config.sinks, &docs)?;
+        let (funcs, skipped) = project(engine, &component, &config.app, &config.sinks, &docs)
+            .map_err(|e| (Project, e))?;
         let api = component
             .component_type()
             .exports(engine)
@@ -310,10 +349,10 @@ impl ComponentEngine {
             pres: Mutex::new(HashMap::new()),
         });
         let served = match &app.api {
-            Some(_) => app.describe_api().await?,
+            Some(_) => app.describe_api().await.map_err(|e| (Project, e))?,
             None => Vec::new(),
         };
-        ComponentSpace::new(app, funcs, served, skipped)
+        ComponentSpace::new(app, funcs, served, skipped).map_err(|e| (Project, e))
     }
 }
 
@@ -448,7 +487,9 @@ impl MountedApp {
         caller_limits: Limits,
         host: Arc<dyn HostResolver>,
     ) -> Result<Session, Error> {
-        let capability = self.config.ceiling.clamp(caller);
+        // The artifact store's two capabilities are the host's alone: stripped from every grant.
+        let capability =
+            crate::artifact_store::strip_artifact_scopes(&self.config.ceiling.clamp(caller));
         // A grant the plan refuses (an fs path that could leave the jail root) fails the call,
         // naming the grant: never a silent skip.
         let refused = |e: ikigai_runtime::PlanError| {

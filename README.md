@@ -46,6 +46,26 @@ R3a: the scaffold and the core-module tier. R3b: the component tier and the prob
 signing and the shell (R3c), and the first apps (R4, R5) follow. Nothing here runs anyone else's
 code yet; the clamp, signing and a red-team round come first (R-D20).
 
+## The artifact store and app replace (R3c, part 1)
+
+`ArtifactStore` keeps the host's own artifacts in a directory, each file named by its digest
+(`blake3:` and 64 lowercase hex), and `ArtifactSpace` serves them as `urn:runtime:artifact:{digest}`
+(Source, Sink, Exists, Delete; Meta is the kernel's) and the list of what is held as
+`urn:runtime:artifact`. A Sink whose bytes do not hash to the name, are over the size limit
+(64 MiB by default, `with_max_bytes`) or are not a component or core module is
+`InvalidArgument`; a compiled form (`.cwasm`) is refused. Reading needs
+`urn:cap:runtime:artifact:read`, adding or removing `urn:cap:runtime:artifact:write`; neither
+reaches a guest, and a guest's request for the set is refused under any grant.
+
+`AppSlot` mounts an app from the store and `replace`s it with another digest while it runs:
+load, check, compile, bind and project come first, then the name moves; calls in flight finish
+on the old artifact, a failed step leaves the old one answering and names the step, and
+`replace_and_cut` cuts the kernel's cached answers. A Delete of a digest an app uses is
+`Conflict`. Measured on an Apple M-series laptop (debug build, a WAT component): a cold replace
+about 8 ms, one with the compiled form in the disk cache about 1 ms
+(`cargo test -p ikigai-runtime-wasmtime --test artifact_store measure -- --nocapture`).
+The store checks no signature: it is for the host's own code.
+
 ## Pooling allocator decision (R-D7)
 
 The runtime keeps pooling **off** and reuses `InstancePre` with Wasmtime's default on-demand

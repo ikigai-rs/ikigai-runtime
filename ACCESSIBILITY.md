@@ -28,6 +28,13 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
   tier's conflicts (`space.rs`, `imports.rs` and `project.rs` under
   `crates/ikigai-runtime-wasmtime/src/component/`), such as two exports
   projecting to one name or an import bound twice.
+- **The artifact store and app replace** (`crates/ikigai-runtime-wasmtime/src/artifact_store.rs`):
+  a Sink whose bytes hash to another digest, are over the size limit or are native code; a
+  malformed digest; a missing capability, naming the scope; a Delete of an artifact in use,
+  naming the app; a stored file damaged on disk; and a replace that failed, naming the app, the
+  digest, the step and the digest still serving, for example `` app `web` was not moved to
+  blake3:…: the compile step failed: …; it still runs blake3:… ``. Each has a test in
+  `crates/ikigai-runtime-wasmtime/tests/artifact_store.rs` asserting its words.
 - **Argument errors** for a projected export (`crates/ikigai-runtime-wasmtime/src/component/values.rs`), naming the argument
   and the value, for example `` `twelve` is not a <WIT type> ``.
 - **A component's `err` result**, answered as `application/problem+json` around the component's
