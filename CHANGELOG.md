@@ -5,11 +5,15 @@
 - **Serve artifacts by digest, and replace a running app without a restart** (R3c part 1,
   ledger #5315). New in `ikigai-runtime-wasmtime`: `ArtifactStore` and `ArtifactSpace` serve
   `urn:runtime:artifact:{digest}` and `urn:runtime:artifact` from a directory in the host's state
-  (write-once, hash-checked, temporary file then rename, a stated size limit), under
-  `urn:cap:runtime:artifact:read` and `urn:cap:runtime:artifact:write`, which are stripped from
-  every app's grant; a guest's request for the set is refused under any grant. `AppSlot` mounts
-  an app from the store and replaces it by digest while it runs. `ComponentEngine::forget` drops
-  an in-memory compiled form.
+  (write-once, hash-checked, temporary file then rename, a stated size limit), through two
+  endpoints whose contracts declare each verb, its inputs, outputs and scope:
+  `urn:cap:runtime:artifact:read` and `urn:cap:runtime:artifact:write`. Both are stripped from
+  every app's grant, a guest's request for the set is refused under any grant, and the store
+  refuses a root capability, so no app reaches it through an alias or a composition. A Sink
+  takes its bytes in `content`. A damaged artifact is replaced by adding it again, and the list
+  shows it as damaged. `AppSlot` mounts an app from the store and replaces it by digest while it
+  runs; `replace_and_cut` also renews the kernel's list of actions. `ComponentEngine::forget`
+  drops an in-memory compiled form.
 - **The compiled-form cache is named by BLAKE3** (ledger #5315). `compat_hash` was Rust's
   `DefaultHasher` over wasmtime's compatibility hash, which may change between Rust releases; it
   is now a BLAKE3 digest over that hash and the wasmtime line (`wasmtime-50-b3-{32 hex}`).

@@ -7,27 +7,33 @@
 //! | artifact | `urn:runtime:artifact:{digest}` | atom: bytes named by their digest, write-once, cacheable while held |
 //! | the artifacts held | `urn:runtime:artifact` | composition: digest, size and kind of each |
 //!
-//! Source, Exists and Meta need [`ARTIFACT_READ`]; Sink and Delete need [`ARTIFACT_WRITE`].
-//! Neither is ever a guest's: [`strip_artifact_scopes`] drops both from every grant an app runs
-//! under, and a guest's kernel request for the set is refused even under a root grant
-//! ([`refuse_guest`]). The store holds source artifacts (components and core modules) only: a
-//! compiled form (`.cwasm`) is refused at Sink, and is read only from the host's own
-//! [`CompiledCache`](crate::CompiledCache).
+//! Each verb is declared with its own [`ActionSpec`] and the scope it needs: Source and Exists
+//! need [`ARTIFACT_READ`]; Sink and Delete need [`ARTIFACT_WRITE`]. The kernel enforces what is
+//! declared, and the store checks again that the scope is NAMED in the capability: a root
+//! capability is not enough, so an app with a root ceiling, called by root, cannot reach the store
+//! through a host's alias or a composition. Neither scope is ever a guest's:
+//! [`strip_artifact_scopes`] drops both from every grant an app runs under, and a guest's kernel
+//! request for the set is refused whatever its grant ([`refuse_guest`]). The store holds source
+//! artifacts (components and core modules) only: a compiled form (`.cwasm`) is refused at Sink,
+//! and is read only from the host's own [`CompiledCache`](crate::CompiledCache).
 //!
 //! The store is for the host's OWN code and checks no signature; code from anyone else goes
-//! through the trust set (`docs/design/trust-set.md`).
+//! through the trust set (`docs/design/trust-set.md`). One process opens a store directory at a
+//! time: the marks that keep a Delete off an artifact in use are this process's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
+use ikigai_core::Capability;
 use ikigai_core::{
-    ArgRef, Bindings, Capability, Description, Endpoint, Error, Invocation, Kernel, ReprType,
-    Representation, Request, Resolution, Resolved, Result, Scope, Space, SpaceEntry, Verb,
+    ActionSpec, ArgRef, ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Invocation,
+    Kernel, ReprType, Representation, Request, Resolution, Result, Scope, Space, SpaceEntry,
+    UriTemplate, Verb,
 };
 use ikigai_runtime::{Artifact, ArtifactDigest};
 
@@ -35,16 +41,19 @@ use crate::component::{AppConfig, ComponentEngine, ComponentSpace};
 
 /// The composition of every artifact held.
 pub const ARTIFACT_SET: &str = "urn:runtime:artifact";
-/// Source, Exists and Meta on the artifact set.
+/// The pattern of one artifact: its digest is the binding `digest`.
+pub const ARTIFACT_PATTERN: &str = "urn:runtime:artifact:{digest}";
+/// Source and Exists on the artifact set.
 pub const ARTIFACT_READ: &str = "urn:cap:runtime:artifact:read";
 /// Sink and Delete on the artifact set.
 pub const ARTIFACT_WRITE: &str = "urn:cap:runtime:artifact:write";
 /// The default size limit of one artifact: 64 MiB.
 pub const DEFAULT_MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
-/// The argument a Sink carries the bytes in.
-pub const BODY_ARG: &str = "body";
+/// The argument a Sink carries the bytes in: `content`, as every ikigai write.
+pub const CONTENT_ARG: &str = "content";
 
 const PREFIX: &str = "urn:runtime:artifact:";
+const DIGEST_BINDING: &str = "digest";
 
 /// What an artifact is, read from its header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,8 +87,9 @@ impl ArtifactKind {
                     .into(),
             );
         }
-        // WAT text: `(component` or `(module` after whitespace and comments.
-        let text = std::str::from_utf8(bytes).ok().map(str::trim_start);
+        // WAT text: `(component` or `(module` after whitespace, `;;` line comments and `(; ;)`
+        // block comments.
+        let text = std::str::from_utf8(bytes).ok().and_then(skip_wat_trivia);
         match text {
             Some(t) if t.starts_with("(component") => Ok(ArtifactKind::Component),
             Some(t) if t.starts_with("(module") => Ok(ArtifactKind::CoreModule),
@@ -91,6 +101,39 @@ impl ArtifactKind {
         match self {
             ArtifactKind::Component => "component",
             ArtifactKind::CoreModule => "core module",
+        }
+    }
+}
+
+/// `text` after leading whitespace and comments; `None` when a block comment never closes.
+fn skip_wat_trivia(mut text: &str) -> Option<&str> {
+    loop {
+        text = text.trim_start();
+        if let Some(rest) = text.strip_prefix(";;") {
+            text = rest.find('\n').map_or("", |end| &rest[end + 1..]);
+        } else if text.starts_with("(;") {
+            // Block comments nest. The delimiters are ASCII, so every cut is a char boundary.
+            let bytes = text.as_bytes();
+            let (mut depth, mut at) = (0usize, 0usize);
+            loop {
+                match bytes.get(at..at + 2)? {
+                    b"(;" => {
+                        depth += 1;
+                        at += 2;
+                    }
+                    b";)" => {
+                        depth -= 1;
+                        at += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => at += 1,
+                }
+            }
+            text = &text[at..];
+        } else {
+            return Some(text);
         }
     }
 }
@@ -107,7 +150,7 @@ pub fn parse_digest(text: &str) -> Result<ArtifactDigest> {
         Ok(ArtifactDigest::from_tagged(text))
     } else {
         Err(Error::InvalidArgument {
-            name: "digest".into(),
+            name: DIGEST_BINDING.into(),
             detail: format!(
                 "`{text}` is not an artifact digest; one is `blake3:` followed by 64 lowercase hex digits"
             ),
@@ -116,7 +159,8 @@ pub fn parse_digest(text: &str) -> Result<ArtifactDigest> {
 }
 
 /// The scopes of `capability` without the artifact store's two. Root stays root: what keeps a
-/// root grant out is [`refuse_guest`].
+/// root grant out is [`refuse_guest`] for a guest's own request, and the store's refusal of a
+/// root capability for a request that reaches it any other way.
 pub fn strip_artifact_scopes(capability: &Capability) -> Capability {
     match capability.scopes() {
         None => capability.clone(),
@@ -151,31 +195,71 @@ pub fn refuse_guest(request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// One artifact held: its digest, size in bytes and kind.
+/// The state of one artifact held, as [`ArtifactStore::list`] finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Condition {
+    /// Its bytes hash to its name; it is this kind.
+    Sound(ArtifactKind),
+    /// Its bytes no longer hash to its name: it is refused until it is added again.
+    Damaged,
+}
+
+/// One artifact held: its digest, size in bytes and condition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
     pub digest: ArtifactDigest,
     pub size: u64,
-    pub kind: ArtifactKind,
+    pub condition: Condition,
+}
+
+impl Held {
+    /// Its kind, when it is sound.
+    pub fn kind(&self) -> Option<ArtifactKind> {
+        match self.condition {
+            Condition::Sound(kind) => Some(kind),
+            Condition::Damaged => None,
+        }
+    }
+}
+
+/// What a file was when its bytes were last checked: a later list with the same size and
+/// modification time does not read it again.
+#[derive(Clone, Copy)]
+struct Checked {
+    size: u64,
+    modified: Option<SystemTime>,
+    kind: ArtifactKind,
+}
+
+#[derive(Default)]
+struct Marks {
+    /// Which apps use which digest: a Delete of one in use is `Conflict`.
+    in_use: BTreeMap<ArtifactDigest, BTreeSet<String>>,
+    /// The app names mounted from this store: one slot per name.
+    slots: BTreeSet<String>,
 }
 
 /// A directory of artifacts in the host's state, each file named by its digest.
 pub struct ArtifactStore {
     dir: PathBuf,
     max_bytes: usize,
-    /// Which apps use which digest: a Delete of one in use is `Conflict`.
-    in_use: Mutex<BTreeMap<ArtifactDigest, BTreeSet<String>>>,
+    marks: Mutex<Marks>,
+    checked: Mutex<HashMap<ArtifactDigest, Checked>>,
 }
 
 impl ArtifactStore {
     /// A store in `dir` (created on first write, owner-only on Unix), with the default size
-    /// limit, [`DEFAULT_MAX_ARTIFACT_BYTES`].
+    /// limit, [`DEFAULT_MAX_ARTIFACT_BYTES`]. Temporary files a crash left in `dir` (this store's
+    /// own, `.blake3-{hex}.{pid}.{n}.tmp`) are removed now.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        ArtifactStore {
+        let store = ArtifactStore {
             dir: dir.into(),
             max_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
-            in_use: Mutex::new(BTreeMap::new()),
-        }
+            marks: Mutex::new(Marks::default()),
+            checked: Mutex::new(HashMap::new()),
+        };
+        store.remove_stale_temporaries();
+        store
     }
 
     /// Set the size limit of one artifact, in bytes.
@@ -192,15 +276,36 @@ impl ArtifactStore {
         &self.dir
     }
 
+    fn marks(&self) -> MutexGuard<'_, Marks> {
+        self.marks.lock().expect("the store's marks")
+    }
+
     fn path_of(&self, digest: &ArtifactDigest) -> PathBuf {
         // `parse_digest` admits only `blake3:` and hex, so the name never leaves the directory.
         self.dir.join(digest.as_str().replace(':', "-"))
     }
 
+    fn remove_stale_temporaries(&self) {
+        // ambient: fs: lists the host-configured artifact store directory
+        #[allow(clippy::disallowed_methods)]
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".blake3-") && name.ends_with(".tmp") {
+                // ambient: fs: removes a temporary file a crash left in the host-configured artifact store directory
+                #[allow(clippy::disallowed_methods)]
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     fn too_large(&self, size: u64) -> Result<()> {
         if size > self.max_bytes as u64 {
             return Err(Error::InvalidArgument {
-                name: BODY_ARG.into(),
+                name: CONTENT_ARG.into(),
                 detail: format!(
                     "the artifact is {size} bytes, over this store's limit of {} bytes",
                     self.max_bytes
@@ -212,25 +317,27 @@ impl ArtifactStore {
 
     /// Add bytes under `claimed`. Refused (`InvalidArgument`) when they are over the size limit,
     /// do not hash to `claimed`, or are not a component or core module. Bytes already held change
-    /// nothing. Returns whether the bytes were new.
+    /// nothing; a held file damaged on disk is replaced. Returns whether the bytes were written.
     pub fn put(&self, claimed: &ArtifactDigest, bytes: &[u8]) -> Result<bool> {
         parse_digest(claimed.as_str())?;
         self.too_large(bytes.len() as u64)?;
         let actual = ArtifactDigest::of(bytes);
         if &actual != claimed {
             return Err(Error::InvalidArgument {
-                name: BODY_ARG.into(),
+                name: CONTENT_ARG.into(),
                 detail: format!(
                     "the bytes hash to {actual}, not the name {claimed} they were sent to"
                 ),
             });
         }
-        ArtifactKind::of(bytes).map_err(|why| Error::InvalidArgument {
-            name: BODY_ARG.into(),
+        let kind = ArtifactKind::of(bytes).map_err(|why| Error::InvalidArgument {
+            name: CONTENT_ARG.into(),
             detail: format!("{claimed} is refused: {why}"),
         })?;
         let path = self.path_of(claimed);
-        if path.is_file() {
+        // Held already: nothing changes. A held file is hashed here whatever this store
+        // remembers of it, so one damaged on disk is replaced.
+        if self.get(claimed).is_ok() {
             return Ok(false);
         }
         write_atomically(&self.dir, &path, bytes).map_err(|e| {
@@ -239,7 +346,34 @@ impl ArtifactStore {
                 path.display()
             ))
         })?;
+        self.remember(claimed, &path, kind);
         Ok(true)
+    }
+
+    fn remember(&self, digest: &ArtifactDigest, path: &Path, kind: ArtifactKind) {
+        // ambient: fs: stats one artifact file under the host-configured artifact store directory
+        #[allow(clippy::disallowed_methods)]
+        if let Ok(meta) = std::fs::metadata(path) {
+            self.checked.lock().expect("the checked files").insert(
+                digest.clone(),
+                Checked {
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                    kind,
+                },
+            );
+        }
+    }
+
+    fn damaged(&self, digest: &ArtifactDigest, path: &Path) -> Error {
+        self.checked
+            .lock()
+            .expect("the checked files")
+            .remove(digest);
+        Error::Endpoint(format!(
+            "the stored artifact {digest} at {} is damaged: its bytes no longer hash to its name, so it is refused; add it again to replace it",
+            path.display()
+        ))
     }
 
     /// The artifact named `digest`, its bytes checked against its name. A file damaged on disk
@@ -264,14 +398,24 @@ impl ArtifactStore {
         self.too_large(size)?;
         // ambient: fs: reads one artifact file under the host-configured artifact store directory
         #[allow(clippy::disallowed_methods)]
-        let bytes = std::fs::read(&path)
-            .map_err(|e| Error::Endpoint(format!("{} could not be read ({e})", path.display())))?;
-        Artifact::sink(digest.clone(), bytes).map_err(|_| {
-            Error::Endpoint(format!(
-                "the stored artifact {digest} at {} is damaged: its bytes no longer hash to its name, so it is refused; add it again",
-                path.display()
-            ))
-        })
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::NotFound(format!("{PREFIX}{digest} is not held")))
+            }
+            Err(e) => {
+                return Err(Error::Endpoint(format!(
+                    "{} could not be read ({e})",
+                    path.display()
+                )))
+            }
+        };
+        let artifact =
+            Artifact::sink(digest.clone(), bytes).map_err(|_| self.damaged(digest, &path))?;
+        if let Ok(kind) = ArtifactKind::of(artifact.bytes()) {
+            self.remember(digest, &path, kind);
+        }
+        Ok(artifact)
     }
 
     /// Whether `digest` is held.
@@ -279,21 +423,21 @@ impl ArtifactStore {
         self.path_of(digest).is_file()
     }
 
-    /// Remove `digest`. `Conflict` naming the app when a mounted app uses it; `NotFound` when it
-    /// is not held.
+    /// Remove `digest`. `Conflict` naming the app when a mounted app uses it, or is being mounted
+    /// from it; `NotFound` when it is not held. The marks stay locked until the file is gone, so
+    /// no mount can begin from it in between.
     pub fn delete(&self, digest: &ArtifactDigest) -> Result<()> {
         parse_digest(digest.as_str())?;
-        if let Some(apps) = self.in_use.lock().expect("the store").get(digest) {
-            if let Some(app) = apps.iter().next() {
-                return Err(Error::Conflict(format!(
-                    "{PREFIX}{digest} is in use by the mounted app `{app}`; point the app at another digest first"
-                )));
-            }
+        let marks = self.marks();
+        if let Some(app) = marks.in_use.get(digest).and_then(|apps| apps.iter().next()) {
+            return Err(Error::Conflict(format!(
+                "{PREFIX}{digest} is in use by the mounted app `{app}`; point the app at another digest first"
+            )));
         }
         let path = self.path_of(digest);
         // ambient: fs: removes one artifact file under the host-configured artifact store directory
         #[allow(clippy::disallowed_methods)]
-        match std::fs::remove_file(&path) {
+        let removed = match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(Error::NotFound(format!("{PREFIX}{digest} is not held")))
@@ -302,7 +446,13 @@ impl ArtifactStore {
                 "{} could not be removed ({e})",
                 path.display()
             ))),
-        }
+        };
+        drop(marks);
+        self.checked
+            .lock()
+            .expect("the checked files")
+            .remove(digest);
+        removed
     }
 
     /// Digest, size and kind of one artifact (its bytes checked).
@@ -311,11 +461,67 @@ impl ArtifactStore {
         Ok(Held {
             digest: digest.clone(),
             size: artifact.bytes().len() as u64,
-            kind: ArtifactKind::of(artifact.bytes()).map_err(Error::Endpoint)?,
+            condition: Condition::Sound(
+                ArtifactKind::of(artifact.bytes()).map_err(Error::Endpoint)?,
+            ),
         })
     }
 
-    /// Every artifact held, by digest. A file whose name is not a digest is skipped.
+    /// One artifact as a list shows it: `None` when it is not held (deleted meanwhile, or a link
+    /// to nothing). Its bytes are read and hashed only when its size or modification time changed
+    /// since this store last checked them.
+    fn check(&self, digest: &ArtifactDigest) -> Result<Option<Held>> {
+        let path = self.path_of(digest);
+        // ambient: fs: stats one artifact file under the host-configured artifact store directory
+        #[allow(clippy::disallowed_methods)]
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(Error::Endpoint(format!(
+                    "{} could not be read ({e})",
+                    path.display()
+                )))
+            }
+        };
+        let known = self
+            .checked
+            .lock()
+            .expect("the checked files")
+            .get(digest)
+            .copied();
+        if let Some(known) = known {
+            if known.size == meta.len() && known.modified == meta.modified().ok() {
+                return Ok(Some(Held {
+                    digest: digest.clone(),
+                    size: known.size,
+                    condition: Condition::Sound(known.kind),
+                }));
+            }
+        }
+        match self.get(digest) {
+            Ok(artifact) => Ok(Some(Held {
+                digest: digest.clone(),
+                size: artifact.bytes().len() as u64,
+                condition: match ArtifactKind::of(artifact.bytes()) {
+                    Ok(kind) => Condition::Sound(kind),
+                    Err(_) => Condition::Damaged,
+                },
+            })),
+            Err(Error::NotFound(_)) => Ok(None),
+            // Damaged, unreadable, or over a limit lowered since: listed, never a failed list.
+            Err(_) => Ok(Some(Held {
+                digest: digest.clone(),
+                size: meta.len(),
+                condition: Condition::Damaged,
+            })),
+        }
+    }
+
+    /// Every artifact held, by digest, a damaged one shown as [`Condition::Damaged`]. A file
+    /// whose name is not a digest is skipped, and so is one deleted while the list runs. Each
+    /// file is read and hashed once, then again only when its size or modification time changes:
+    /// a later list costs one `stat` per artifact.
     pub fn list(&self) -> Result<Vec<Held>> {
         // ambient: fs: lists the host-configured artifact store directory
         #[allow(clippy::disallowed_methods)]
@@ -333,17 +539,40 @@ impl ArtifactStore {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().replacen('-', ":", 1);
             if let Ok(digest) = parse_digest(&name) {
-                held.push(self.meta(&digest)?);
+                if let Some(one) = self.check(&digest)? {
+                    held.push(one);
+                }
             }
         }
         held.sort_by(|a, b| a.digest.cmp(&b.digest));
         Ok(held)
     }
 
+    /// Mark `digest` in use by a new slot named `app`; refused when a slot of that name is
+    /// mounted from this store.
+    fn claim_slot(&self, app: &str, digest: &ArtifactDigest) -> Result<()> {
+        let mut marks = self.marks();
+        if !marks.slots.insert(app.to_string()) {
+            return Err(Error::Conflict(format!(
+                "an app named `{app}` is already mounted from this store; replace it, or drop its slot first"
+            )));
+        }
+        marks
+            .in_use
+            .entry(digest.clone())
+            .or_default()
+            .insert(app.to_string());
+        Ok(())
+    }
+
+    fn release_slot(&self, app: &str, digest: &ArtifactDigest) {
+        self.marks().slots.remove(app);
+        self.unpin(app, digest);
+    }
+
     fn pin(&self, app: &str, digest: &ArtifactDigest) {
-        self.in_use
-            .lock()
-            .expect("the store")
+        self.marks()
+            .in_use
             .entry(digest.clone())
             .or_default()
             .insert(app.to_string());
@@ -351,11 +580,11 @@ impl ArtifactStore {
 
     /// Returns whether any app still uses `digest`.
     fn unpin(&self, app: &str, digest: &ArtifactDigest) -> bool {
-        let mut in_use = self.in_use.lock().expect("the store");
-        if let Some(apps) = in_use.get_mut(digest) {
+        let mut marks = self.marks();
+        if let Some(apps) = marks.in_use.get_mut(digest) {
             apps.remove(app);
             if apps.is_empty() {
-                in_use.remove(digest);
+                marks.in_use.remove(digest);
                 return false;
             }
             return true;
@@ -397,40 +626,36 @@ fn write_atomically(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()
     written
 }
 
-/// The artifact store as a core [`Space`]: it answers `urn:runtime:artifact` and
-/// `urn:runtime:artifact:{digest}`, and nothing else.
+/// The artifact store as a core [`Space`]: `urn:runtime:artifact` (the list) and
+/// `urn:runtime:artifact:{digest}` (one artifact), two endpoints, and nothing else.
 pub struct ArtifactSpace {
-    endpoint: Arc<dyn Endpoint>,
+    space: EndpointSpace,
 }
 
 impl ArtifactSpace {
     pub fn new(store: Arc<ArtifactStore>) -> Self {
+        let atom = UriTemplate::parse(ARTIFACT_PATTERN).expect("a valid template");
         ArtifactSpace {
-            endpoint: Arc::new(StoreEndpoint { store }),
+            space: EndpointSpace::new()
+                .bind(
+                    Exact::new(ARTIFACT_SET),
+                    ListEndpoint {
+                        store: Arc::clone(&store),
+                    },
+                )
+                .bind(atom, AtomEndpoint { store }),
         }
     }
 }
 
 impl Space for ArtifactSpace {
-    fn resolve(&self, request: &Request, _scope: &Scope) -> Resolution {
-        let target = request.target.as_str();
-        if target == ARTIFACT_SET || target.starts_with(PREFIX) {
-            Resolution::Hit(Resolved::new(Arc::clone(&self.endpoint), Bindings::new()))
-        } else {
-            Resolution::Miss
-        }
+    fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
+        self.space.resolve(request, scope)
     }
 
     fn entries(&self) -> Option<Vec<SpaceEntry>> {
-        Some(vec![SpaceEntry::new(
-            ARTIFACT_SET.to_string(),
-            "artifacts".to_string(),
-        )])
+        self.space.entries()
     }
-}
-
-struct StoreEndpoint {
-    store: Arc<ArtifactStore>,
 }
 
 fn verb_word(verb: Verb) -> &'static str {
@@ -443,91 +668,94 @@ fn verb_word(verb: Verb) -> &'static str {
     }
 }
 
-fn json_held(held: &Held) -> serde_json::Value {
-    serde_json::json!({
-        "digest": held.digest.as_str(),
-        "size": held.size,
-        "kind": held.kind.as_str(),
-    })
+/// The kernel's floor enforces each verb's declared scope. This checks again that the scope is
+/// NAMED: a root capability passes the floor, and would let an app with a root ceiling, called by
+/// root, reach the store through a host's alias or a composition.
+fn authorize(inv: &Invocation<'_>) -> Result<()> {
+    let verb = inv.request.verb;
+    let target = inv.request.target.as_str();
+    let needed = match verb {
+        Verb::Sink | Verb::Delete => ARTIFACT_WRITE,
+        _ => ARTIFACT_READ,
+    };
+    if inv.capability.is_root() {
+        return Err(Error::Denied(
+            format!(
+                "to {} {target} needs {needed} named in the capability; a root capability is not \
+                 enough, so that no app reaches the store through an alias or a composition",
+                verb_word(verb)
+            )
+            .into(),
+        ));
+    }
+    if !inv.capability.allows(needed) {
+        return Err(Error::Denied(
+            format!(
+                "to {} {target} needs {needed}, which this capability does not hold",
+                verb_word(verb)
+            )
+            .into(),
+        ));
+    }
+    Ok(())
 }
 
-fn json(value: serde_json::Value) -> Representation {
-    Representation::new(
-        ReprType::new("application/json"),
-        value.to_string().into_bytes(),
-    )
+/// Meta is the kernel's, answered from `describe()`; a verb not declared never reaches here
+/// past the floor, but is refused in words if it does.
+fn undeclared(verb: Verb, target: &str) -> Error {
+    Error::Unsupported {
+        verb: Some(verb),
+        detail: format!("{target} does not answer {verb:?}"),
+    }
+}
+
+fn json_held(held: &Held) -> serde_json::Value {
+    match held.condition {
+        Condition::Sound(kind) => serde_json::json!({
+            "digest": held.digest.as_str(),
+            "size": held.size,
+            "kind": kind.as_str(),
+        }),
+        Condition::Damaged => serde_json::json!({
+            "digest": held.digest.as_str(),
+            "size": held.size,
+            "damaged": "its bytes no longer hash to its name; add it again to replace it",
+        }),
+    }
+}
+
+fn text(body: &'static [u8]) -> Representation {
+    Representation::new(ReprType::new("text/plain"), body.to_vec())
+}
+
+fn digest_input() -> ArgSpec {
+    ArgSpec::new(DIGEST_BINDING)
+        .binding()
+        .summary(
+            "The artifact's name: `blake3:` followed by the 64 lowercase hex digits of the \
+             BLAKE3 hash of its bytes.",
+        )
+        .example(ArtifactDigest::of(b"").as_str())
+}
+
+/// `urn:runtime:artifact`: the digest, size and kind of each artifact held.
+struct ListEndpoint {
+    store: Arc<ArtifactStore>,
 }
 
 #[async_trait]
-impl Endpoint for StoreEndpoint {
+impl Endpoint for ListEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        let verb = inv.request.verb;
-        let target = inv.request.target.as_str();
-        let needed = match verb {
-            Verb::Source | Verb::Exists | Verb::Meta => ARTIFACT_READ,
-            Verb::Sink | Verb::Delete => ARTIFACT_WRITE,
-        };
-        if !inv.capability.allows(needed) {
-            return Err(Error::Denied(
-                format!(
-                    "to {} {target} needs {needed}, which this capability does not hold",
-                    verb_word(verb)
-                )
-                .into(),
-            ));
-        }
-        if target == ARTIFACT_SET {
-            return match verb {
-                Verb::Source | Verb::Meta => Ok(json(serde_json::Value::Array(
-                    self.store.list()?.iter().map(json_held).collect(),
-                ))),
-                Verb::Exists => Ok(Representation::new(ReprType::new("text/plain"), b"true".to_vec())),
-                Verb::Sink | Verb::Delete => Err(Error::Unsupported {
-                    verb: Some(verb),
-                    detail: format!(
-                        "{ARTIFACT_SET} lists what is held; add or remove one artifact at {PREFIX}{{digest}}"
-                    ),
-                }),
-            };
-        }
-        let digest = parse_digest(&target[PREFIX.len()..])?;
-        match verb {
-            Verb::Source => {
-                let artifact = self.store.get(&digest)?;
-                // Content-addressed: the answer never changes while the host holds it.
-                Ok(Representation::new(
-                    ReprType::new("application/wasm"),
-                    artifact.bytes().to_vec(),
-                )
-                .cacheable())
-            }
-            Verb::Exists => Ok(Representation::new(
-                ReprType::new("text/plain"),
-                if self.store.exists(&digest) {
-                    b"true".to_vec()
-                } else {
-                    b"false".to_vec()
-                },
+        authorize(inv)?;
+        match inv.request.verb {
+            Verb::Source => Ok(Representation::new(
+                ReprType::new("application/json"),
+                serde_json::Value::Array(self.store.list()?.iter().map(json_held).collect())
+                    .to_string()
+                    .into_bytes(),
             )),
-            Verb::Meta => Ok(json(json_held(&self.store.meta(&digest)?))),
-            Verb::Delete => {
-                self.store.delete(&digest)?;
-                Ok(Representation::new(ReprType::new("text/plain"), Vec::new()))
-            }
-            Verb::Sink => {
-                // The size is checked before the bytes are held a second time: an inline body
-                // by its length, any other by the collected body's length before it is stored.
-                if let Some(ArgRef::Inline(bytes)) = inv.request.args.get(BODY_ARG) {
-                    self.store.too_large(bytes.len() as u64)?;
-                    self.store.put(&digest, bytes)?;
-                } else {
-                    let body = inv.content_body(BODY_ARG).await?;
-                    let bytes = inv.collect(body).await?;
-                    self.store.too_large(bytes.len() as u64)?;
-                    self.store.put(&digest, &bytes)?;
-                }
-                Ok(Representation::new(ReprType::new("text/plain"), Vec::new()))
-            }
+            Verb::Exists => Ok(text(b"true")),
+            verb => Err(undeclared(verb, ARTIFACT_SET)),
         }
     }
 
@@ -537,6 +765,148 @@ impl Endpoint for StoreEndpoint {
 
     fn describe(&self) -> Description {
         Description::new("artifacts")
+            .title("The artifacts held")
+            .summary(
+                "Every artifact this host's store holds: its digest, its size in bytes, and its \
+                 kind (component or core module), or why it is damaged.",
+            )
+            .action(
+                ActionSpec::new(Verb::Source)
+                    .summary("List the artifacts held, as a JSON array.")
+                    .output("application/json")
+                    .requires(ARTIFACT_READ),
+            )
+            .action(
+                ActionSpec::new(Verb::Exists)
+                    .summary("Whether the store is served here: always true.")
+                    .output("text/plain")
+                    .requires(ARTIFACT_READ),
+            )
+    }
+}
+
+/// `urn:runtime:artifact:{digest}`: one artifact's bytes.
+struct AtomEndpoint {
+    store: Arc<ArtifactStore>,
+}
+
+impl AtomEndpoint {
+    async fn sink(&self, inv: &Invocation<'_>, digest: &ArtifactDigest) -> Result<()> {
+        let max = self.store.max_bytes;
+        if let Some(ArgRef::Inline(bytes)) = inv.request.args.get(CONTENT_ARG) {
+            self.store.too_large(bytes.len() as u64)?;
+            self.store.put(digest, bytes)?;
+            return Ok(());
+        }
+        // Any other body is read only up to the limit: past it, reading stops and the Sink is
+        // refused, so an oversized body is never held whole.
+        let body = inv.content_body(CONTENT_ARG).await?;
+        if let Some(len) = body.len_hint() {
+            self.store.too_large(len)?;
+        }
+        let bytes = body.collect(max).await.map_err(|e| match e {
+            Error::OverBudget { .. } => Error::InvalidArgument {
+                name: CONTENT_ARG.into(),
+                detail: format!(
+                    "the artifact is more than {max} bytes, over this store's limit of {max} \
+                     bytes; reading stopped there"
+                ),
+            },
+            other => other,
+        })?;
+        self.store.put(digest, &bytes)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Endpoint for AtomEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        authorize(inv)?;
+        let target = inv.request.target.as_str();
+        let digest = parse_digest(
+            inv.bindings
+                .get(DIGEST_BINDING)
+                .unwrap_or_else(|| target.strip_prefix(PREFIX).unwrap_or(target)),
+        )?;
+        match inv.request.verb {
+            Verb::Source => {
+                let artifact = self.store.get(&digest)?;
+                // Content-addressed: the answer never changes while the host holds it.
+                Ok(Representation::new(
+                    ReprType::new("application/wasm"),
+                    artifact.bytes().to_vec(),
+                )
+                .cacheable())
+            }
+            Verb::Exists => Ok(text(if self.store.exists(&digest) {
+                b"true"
+            } else {
+                b"false"
+            })),
+            Verb::Delete => {
+                self.store.delete(&digest)?;
+                Ok(text(b""))
+            }
+            Verb::Sink => {
+                self.sink(inv, &digest).await?;
+                Ok(text(b""))
+            }
+            verb => Err(undeclared(verb, target)),
+        }
+    }
+
+    fn name(&self) -> &str {
+        "artifact"
+    }
+
+    fn describe(&self) -> Description {
+        Description::new("artifact")
+            .title("An artifact by digest")
+            .summary(
+                "A component or core module of this host's own, named by the BLAKE3 digest of \
+                 its bytes. Write-once: the bytes under a name never change while it is held. A \
+                 compiled form is never stored.",
+            )
+            .action(
+                ActionSpec::new(Verb::Source)
+                    .summary("Read the artifact's bytes, checked against its digest.")
+                    .input(digest_input())
+                    .output("application/wasm")
+                    .requires(ARTIFACT_READ),
+            )
+            .action(
+                ActionSpec::new(Verb::Sink)
+                    .summary(
+                        "Add an artifact. Its bytes must hash to the digest; bytes already held \
+                         change nothing.",
+                    )
+                    .input(digest_input())
+                    .input(
+                        ArgSpec::new(CONTENT_ARG)
+                            .summary(
+                                "The artifact's bytes: a WebAssembly component or core module, \
+                                 or its WAT text, at most the store's size limit.",
+                            )
+                            .reads_body(),
+                    )
+                    .output("text/plain")
+                    .requires(ARTIFACT_WRITE),
+            )
+            .action(
+                ActionSpec::new(Verb::Exists)
+                    .summary("Whether the artifact is held: `true` or `false`.")
+                    .input(digest_input())
+                    .output("text/plain")
+                    .requires(ARTIFACT_READ),
+            )
+            .action(
+                ActionSpec::new(Verb::Delete)
+                    .summary("Remove the artifact; refused while a mounted app uses it.")
+                    .input(digest_input())
+                    .output("text/plain")
+                    .requires(ARTIFACT_WRITE),
+            )
     }
 }
 
@@ -607,9 +977,36 @@ pub struct ReplaceReport {
     pub prepared_in: Duration,
 }
 
-struct Current {
+/// One digest mounted: its space, and the endpoints that hang every answer from the app's
+/// thread, built once (the kernel remembers a contract by its endpoint's address).
+struct Mounted {
     digest: ArtifactDigest,
-    space: Arc<ComponentSpace>,
+    space: ComponentSpace,
+    threaded: HashMap<usize, Arc<dyn Endpoint>>,
+}
+
+fn address(endpoint: &Arc<dyn Endpoint>) -> usize {
+    Arc::as_ptr(endpoint) as *const () as usize
+}
+
+impl Mounted {
+    fn new(digest: ArtifactDigest, space: ComponentSpace, thread: &str) -> Self {
+        let threaded = space
+            .endpoints()
+            .map(|inner| {
+                let wrapper: Arc<dyn Endpoint> = Arc::new(Threaded {
+                    inner: Arc::clone(inner),
+                    thread: thread.to_string(),
+                });
+                (address(inner), wrapper)
+            })
+            .collect();
+        Mounted {
+            digest,
+            space,
+            threaded,
+        }
+    }
 }
 
 /// A mounted app whose artifact a host can replace while it runs: a core [`Space`] answering
@@ -617,33 +1014,47 @@ struct Current {
 ///
 /// A replace loads, checks, compiles and projects the new digest first; only then does the name
 /// move. A call already resolved holds its endpoint, so it finishes on the old artifact. If any
-/// step fails, the old artifact keeps serving and the [`ReplaceError`] names the step.
+/// step fails, the old artifact keeps serving and the [`ReplaceError`] names the step. One slot
+/// per app name on one store: a second mount of the name is refused while the first is held.
 pub struct AppSlot {
     engine: ComponentEngine,
     store: Arc<ArtifactStore>,
     config: AppConfig,
-    current: RwLock<Current>,
+    current: RwLock<Arc<Mounted>>,
     replacing: futures::lock::Mutex<()>,
 }
 
 impl AppSlot {
-    /// Mount `digest` from `store` as `config.app`.
+    /// Mount `digest` from `store` as `config.app`. The digest is marked in use before it is
+    /// loaded, so a Delete cannot remove it while the mount runs.
     pub async fn mount(
         engine: ComponentEngine,
         store: Arc<ArtifactStore>,
         digest: &ArtifactDigest,
         config: AppConfig,
     ) -> std::result::Result<Self, ReplaceError> {
-        let space = prepare(&engine, &store, digest, &config, None).await?;
-        store.pin(&config.app, digest);
+        store
+            .claim_slot(&config.app, digest)
+            .map_err(|error| ReplaceError {
+                app: config.app.clone(),
+                digest: digest.clone(),
+                serving: None,
+                step: ReplaceStep::Check,
+                error: Box::new(error),
+            })?;
+        let space = match prepare(&engine, &store, digest, &config, None).await {
+            Ok(space) => space,
+            Err(refused) => {
+                store.release_slot(&config.app, digest);
+                return Err(refused);
+            }
+        };
+        let thread = thread_of(&config.app);
         Ok(AppSlot {
+            current: RwLock::new(Arc::new(Mounted::new(digest.clone(), space, &thread))),
             engine,
             store,
             config,
-            current: RwLock::new(Current {
-                digest: digest.clone(),
-                space: Arc::new(space),
-            }),
             replacing: futures::lock::Mutex::new(()),
         })
     }
@@ -652,34 +1063,50 @@ impl AppSlot {
         &self.config.app
     }
 
+    fn mounted(&self) -> Arc<Mounted> {
+        Arc::clone(&self.current.read().expect("the slot"))
+    }
+
     /// The digest the app runs now.
     pub fn digest(&self) -> ArtifactDigest {
-        self.current.read().expect("the slot").digest.clone()
+        self.mounted().digest.clone()
     }
 
     /// The thread every answer of this app hangs from: cut it (`Kernel::cut`) and every cached
     /// answer computed from the app is gone. [`replace_and_cut`](Self::replace_and_cut) does.
     pub fn thread(&self) -> String {
-        format!("urn:runtime:app:{}", self.config.app)
+        thread_of(&self.config.app)
     }
 
-    /// Point the app at `digest`. See [`AppSlot`].
+    /// Point the app at `digest`, leaving every answer a kernel cached from the old artifact in
+    /// place, and the kernel's list of actions as it was: a host serving through a kernel calls
+    /// [`replace_and_cut`](Self::replace_and_cut) instead. See [`AppSlot`] for the steps.
     pub async fn replace(
         &self,
         digest: &ArtifactDigest,
     ) -> std::result::Result<ReplaceReport, ReplaceError> {
         let _one_at_a_time = self.replacing.lock().await;
         let from = self.digest();
+        let moving = &from != digest;
         let started = Instant::now();
-        let space = prepare(&self.engine, &self.store, digest, &self.config, Some(&from)).await?;
-        let prepared_in = started.elapsed();
-        self.store.pin(&self.config.app, digest);
-        {
-            let mut current = self.current.write().expect("the slot");
-            current.digest = digest.clone();
-            current.space = Arc::new(space);
+        // Marked before the load, so a Delete cannot remove it while it is prepared.
+        if moving {
+            self.store.pin(&self.config.app, digest);
         }
-        if &from != digest && !self.store.unpin(&self.config.app, &from) {
+        let space =
+            match prepare(&self.engine, &self.store, digest, &self.config, Some(&from)).await {
+                Ok(space) => space,
+                Err(refused) => {
+                    if moving {
+                        self.store.unpin(&self.config.app, digest);
+                    }
+                    return Err(refused);
+                }
+            };
+        let prepared_in = started.elapsed();
+        let mounted = Arc::new(Mounted::new(digest.clone(), space, &self.thread()));
+        *self.current.write().expect("the slot") = mounted;
+        if moving && !self.store.unpin(&self.config.app, &from) {
             // What was compiled from the old artifact is cut; the host's disk cache keeps it.
             self.engine.forget(&from);
         }
@@ -690,7 +1117,8 @@ impl AppSlot {
         })
     }
 
-    /// [`replace`](Self::replace), then cut every answer `kernel` cached from the old artifact.
+    /// [`replace`](Self::replace), then cut every answer `kernel` cached from the old artifact,
+    /// and tell it the bindings changed, so its list of actions names the new artifact's.
     pub async fn replace_and_cut(
         &self,
         digest: &ArtifactDigest,
@@ -698,8 +1126,13 @@ impl AppSlot {
     ) -> std::result::Result<ReplaceReport, ReplaceError> {
         let report = self.replace(digest).await?;
         kernel.cut(self.thread());
+        kernel.bindings_changed();
         Ok(report)
     }
+}
+
+fn thread_of(app: &str) -> String {
+    format!("urn:runtime:app:{app}")
 }
 
 async fn prepare(
@@ -747,6 +1180,7 @@ async fn prepare(
 }
 
 /// Every answer hangs from the app's thread, so a replace can cut what the old artifact computed.
+/// Every other method passes through, so nothing the inner endpoint reports is lost.
 struct Threaded {
     inner: Arc<dyn Endpoint>,
     thread: String,
@@ -759,6 +1193,11 @@ impl Endpoint for Threaded {
         self.inner.invoke(inv).await
     }
 
+    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<ikigai_core::Body>> {
+        inv.depends_on(self.thread.clone());
+        self.inner.invoke_body(inv).await
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -766,40 +1205,56 @@ impl Endpoint for Threaded {
     fn describe(&self) -> Description {
         self.inner.describe()
     }
+
+    fn is_limiter(&self) -> bool {
+        self.inner.is_limiter()
+    }
+
+    fn forwards(&self) -> Option<ikigai_core::Forward> {
+        self.inner.forwards()
+    }
+
+    fn meta_failure(&self) -> Option<Error> {
+        self.inner.meta_failure()
+    }
+
+    fn confinement(&self) -> Option<ikigai_core::Topology> {
+        self.inner.confinement()
+    }
 }
 
 impl Space for AppSlot {
     fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
-        // The space is taken under the lock and the lock let go: a call resolved now holds the
+        // The mount is taken under the lock and the lock let go: a call resolved now holds the
         // old endpoint (and its compiled component) to the end, whatever a replace does.
-        let space = Arc::clone(&self.current.read().expect("the slot").space);
-        match space.resolve(request, scope) {
-            Resolution::Hit(resolved) => Resolution::Hit(Resolved::new(
-                Arc::new(Threaded {
-                    inner: Arc::clone(&resolved.endpoint),
+        let mounted = self.mounted();
+        mounted.space.resolve(request, scope).map_endpoint(|inner| {
+            match mounted.threaded.get(&address(&inner)) {
+                Some(threaded) => Arc::clone(threaded),
+                None => Arc::new(Threaded {
+                    inner,
                     thread: self.thread(),
                 }),
-                resolved.bindings.clone(),
-            )),
-            other => other,
-        }
+            }
+        })
     }
 
     fn entries(&self) -> Option<Vec<SpaceEntry>> {
-        Arc::clone(&self.current.read().expect("the slot").space).entries()
+        self.mounted().space.entries()
     }
 }
 
 impl Drop for AppSlot {
     fn drop(&mut self) {
         let digest = self.digest();
-        self.store.unpin(&self.config.app, &digest);
+        self.store.release_slot(&self.config.app, &digest);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ikigai_core::Bindings;
     use ikigai_runtime::HostResolver;
 
     fn request(target: &str) -> Request {
@@ -846,5 +1301,87 @@ mod tests {
         assert!(!stripped.allows(ARTIFACT_WRITE));
         assert!(stripped.allows("urn:cap:fs:read:/srv"));
         assert!(stripped.allows("urn:cap:net:example.com"));
+    }
+
+    /// An endpoint that overrides every defaulted method, so a wrapper that dropped one shows.
+    struct Loud;
+
+    #[async_trait]
+    impl Endpoint for Loud {
+        async fn invoke(&self, _inv: &Invocation<'_>) -> Result<Representation> {
+            Ok(Representation::new(
+                ReprType::new("text/plain"),
+                b"plain".to_vec(),
+            ))
+        }
+
+        async fn invoke_body(
+            &self,
+            _inv: &Invocation<'_>,
+        ) -> Result<Representation<ikigai_core::Body>> {
+            Ok(Representation::new(ReprType::new("text/plain"), b"body".to_vec()).into_body())
+        }
+
+        fn name(&self) -> &str {
+            "loud"
+        }
+
+        fn describe(&self) -> Description {
+            Description::new("loud").title("Loud")
+        }
+
+        fn is_limiter(&self) -> bool {
+            true
+        }
+
+        fn forwards(&self) -> Option<ikigai_core::Forward> {
+            Some(ikigai_core::Forward::new(
+                "next",
+                ikigai_core::Iri::parse("urn:next").unwrap(),
+            ))
+        }
+
+        fn meta_failure(&self) -> Option<Error> {
+            Some(Error::Endpoint("loud".into()))
+        }
+
+        fn confinement(&self) -> Option<ikigai_core::Topology> {
+            Some(ikigai_core::Topology::new(ikigai_core::SpaceKind::Opaque))
+        }
+    }
+
+    #[test]
+    fn the_threaded_wrapper_passes_every_endpoint_method_through() {
+        let threaded = Threaded {
+            inner: Arc::new(Loud),
+            thread: "urn:runtime:app:web".into(),
+        };
+        assert_eq!(threaded.name(), "loud");
+        assert_eq!(threaded.describe().title, "Loud");
+        assert!(threaded.is_limiter());
+        assert_eq!(threaded.forwards(), Loud.forwards());
+        assert!(threaded.meta_failure().is_some());
+        assert_eq!(threaded.confinement(), Loud.confinement());
+        let request = request("urn:runtime:app:web:v:version");
+        let (bindings, capability) = (Bindings::new(), Capability::root());
+        let inv = Invocation::detached(&request, &bindings, &capability);
+        let body = futures::executor::block_on(threaded.invoke_body(&inv)).unwrap();
+        assert_eq!(body.bytes.as_bytes().unwrap().as_ref(), b"body");
+        let plain = futures::executor::block_on(threaded.invoke(&inv)).unwrap();
+        assert_eq!(plain.bytes, b"plain");
+    }
+
+    #[test]
+    fn every_contract_the_store_declares_is_valid() {
+        let store = Arc::new(ArtifactStore::new(
+            std::env::temp_dir().join("never-written"),
+        ));
+        AtomEndpoint {
+            store: Arc::clone(&store),
+        }
+        .describe()
+        .validate()
+        .unwrap();
+        ListEndpoint { store }.describe().validate().unwrap();
     }
 }

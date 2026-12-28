@@ -30,11 +30,14 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
   projecting to one name or an import bound twice.
 - **The artifact store and app replace** (`crates/ikigai-runtime-wasmtime/src/artifact_store.rs`):
   a Sink whose bytes hash to another digest, are over the size limit or are native code; a
-  malformed digest; a missing capability, naming the scope; a Delete of an artifact in use,
-  naming the app; a stored file damaged on disk; and a replace that failed, naming the app, the
-  digest, the step and the digest still serving, for example `` app `web` was not moved to
-  blake3:…: the compile step failed: …; it still runs blake3:… ``. Each has a test in
-  `crates/ikigai-runtime-wasmtime/tests/artifact_store.rs` asserting its words.
+  malformed digest; a missing capability, naming the scope; a root capability, saying the scope
+  must be named; a Delete of an artifact in use, naming the app; a second slot with one app
+  name; a stored file damaged on disk, and the same artifact shown as damaged in the list; and a
+  replace that failed, naming the app, the digest, the step and the digest still serving, for
+  example `` app `web` was not moved to blake3:…: the compile step failed: …; it still runs
+  blake3:… ``. Each has a test in `crates/ikigai-runtime-wasmtime/tests/artifact_store.rs`
+  asserting its words. The store's two contracts give each verb a summary a catalog or an
+  agent's tool list shows.
 - **Argument errors** for a projected export (`crates/ikigai-runtime-wasmtime/src/component/values.rs`), naming the argument
   and the value, for example `` `twelve` is not a <WIT type> ``.
 - **A component's `err` result**, answered as `application/problem+json` around the component's

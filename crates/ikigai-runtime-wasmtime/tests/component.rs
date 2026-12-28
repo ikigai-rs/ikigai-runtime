@@ -631,3 +631,76 @@ async fn a_stock_export_spends_its_fuel_budget_as_over_budget() {
         .unwrap_err();
     assert!(matches!(err, Error::OverBudget { .. }), "got {err:?}");
 }
+
+// ---------------------------------------------------------------------------
+// The artifact store, end to end (ledger #5315): a guest that asks the kernel for a name the host
+// composes onto an artifact.
+// ---------------------------------------------------------------------------
+
+/// `urn:host:name` composed onto one artifact: the host reads it under its caller's capability.
+struct ArtifactBehindName(Iri);
+
+#[async_trait::async_trait]
+impl ikigai_core::Endpoint for ArtifactBehindName {
+    async fn invoke(&self, inv: &Invocation<'_>) -> ikigai_core::Result<Representation> {
+        inv.issue(Request::new(Verb::Source, self.0.clone())).await
+    }
+}
+
+#[tokio::test]
+async fn a_guest_with_a_root_ceiling_called_by_root_cannot_reach_the_store() {
+    use ikigai_runtime_wasmtime::{ArtifactSpace, ArtifactStore, ARTIFACT_READ, ARTIFACT_WRITE};
+    let dir = std::env::temp_dir().join(format!("ikigai-artifacts-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Arc::new(ArtifactStore::new(&dir));
+    let bytes = b"(module)".to_vec();
+    let digest = ikigai_runtime::ArtifactDigest::of(&bytes);
+    store.put(&digest, &bytes).unwrap();
+    let atom = Iri::parse(format!("urn:runtime:artifact:{digest}")).unwrap();
+    let space = engine()
+        .mount(
+            &Artifact::from_bytes(ENDPOINT.to_vec()),
+            AppConfig::new("hello", World::Endpoint)
+                .ceiling(Capability::root())
+                .limits(Limits::fuel(100_000_000)),
+        )
+        .await
+        .expect("mount the endpoint component");
+    let kernel = Kernel::new(Arc::new(Fallback::new(vec![
+        Arc::new(EndpointSpace::new().bind(
+            Exact::new("urn:host:name"),
+            ArtifactBehindName(atom.clone()),
+        )) as Arc<dyn Space>,
+        Arc::new(ArtifactSpace::new(Arc::clone(&store))) as Arc<dyn Space>,
+        Arc::new(space) as Arc<dyn Space>,
+    ])));
+    // Root, and the host's own two scopes: neither reaches the artifact through the guest.
+    for caller in [
+        Capability::root(),
+        Capability::scoped([ARTIFACT_READ, ARTIFACT_WRITE]),
+    ] {
+        let err = kernel
+            .issue(source("urn:runtime:app:hello:hello"), &caller)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Denied(_)), "{caller:?}: {err:?}");
+        if caller.is_root() {
+            // Without the store's own check, root passed the kernel's floor and this guest
+            // answered `hello, (module)`: the artifact's bytes.
+            assert!(
+                err.to_string().contains("a root capability is not enough"),
+                "{err}"
+            );
+        }
+    }
+    // The host itself, naming its scope, reads the same name.
+    let read = kernel
+        .issue(
+            Request::new(Verb::Source, Iri::parse("urn:host:name").unwrap()),
+            &Capability::scoped([ARTIFACT_READ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.bytes, bytes);
+    let _ = std::fs::remove_dir_all(&dir);
+}

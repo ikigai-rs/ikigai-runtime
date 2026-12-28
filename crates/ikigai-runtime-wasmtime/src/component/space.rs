@@ -91,6 +91,11 @@ impl ComponentSpace {
         self.endpoints.keys().cloned().collect()
     }
 
+    /// Every endpoint this mount answers with, each one Arc for the mount's life.
+    pub(crate) fn endpoints(&self) -> impl Iterator<Item = &Arc<dyn Endpoint>> {
+        self.endpoints.values()
+    }
+
     /// What was projected, served and skipped, with the reasons (R-D4's load report).
     pub fn report(&self) -> &LoadReport {
         &self.report
