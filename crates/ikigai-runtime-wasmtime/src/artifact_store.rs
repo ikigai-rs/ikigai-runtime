@@ -576,7 +576,7 @@ pub struct ReplaceError {
     /// The digest still serving, if the app was mounted.
     pub serving: Option<ArtifactDigest>,
     pub step: ReplaceStep,
-    pub error: Error,
+    pub error: Box<Error>,
 }
 
 impl std::fmt::Display for ReplaceError {
@@ -714,7 +714,7 @@ async fn prepare(
         digest: digest.clone(),
         serving: serving.cloned(),
         step,
-        error,
+        error: Box::new(error),
     };
     let artifact = store
         .get(digest)
