@@ -76,6 +76,9 @@ js-fixtures = ["jail-fixtures"]
 p3 = ["wasmtime-wasi/p3"]
 
 [dev-dependencies]
+# The README's `ikigai-runtime serve` example, run against the real `comp-calc` fixture in the
+# `jail-fixtures` job (`tests/serve_readme.rs`). A dev-only cycle, which cargo allows.
+ikigai-runtime-serve = { path = "../ikigai-runtime-serve" }
 # Already in the graph through wasmtime: encodes a few-megabyte component for a measurement.
 wat = "1.262"
 postcard = { workspace = true, features = ["use-std"] }

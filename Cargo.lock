@@ -1102,6 +1102,7 @@ dependencies = [
  "ikigai-http",
  "ikigai-module",
  "ikigai-runtime",
+ "ikigai-runtime-serve",
  "postcard",
  "rand",
  "rustix",

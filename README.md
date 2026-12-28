@@ -139,9 +139,10 @@ core's depth (48), node (65,536) and text bounds. Each is refused whole, never r
 
 ### Example
 
-This runs the `comp-calc` fixture (`fixtures/comp-calc`, built for `wasm32-wasip2`). The test
+This runs the `comp-calc` fixture (`fixtures/comp-calc`, built for `wasm32-wasip2`). CI's `jail-fixtures` job runs this file through the host
+(`crates/ikigai-runtime-wasmtime/tests/serve_readme.rs`), and
 `the_readme_example_runs_comp_calc_end_to_end` in `crates/ikigai-runtime-serve/tests/cli.rs` runs
-these steps and this file.
+these steps through the binary (`cargo test -p ikigai-runtime-serve --features jail-fixtures`).
 
 ```sh
 DIGEST=$(ikigai-runtime add comp_calc.wasm --store store)

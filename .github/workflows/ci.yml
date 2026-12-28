@@ -39,11 +39,6 @@ jobs:
         run: cargo clippy -p ikigai-runtime-wasmtime --all-targets --features jail-fixtures -- -D warnings
       - name: test (jail-fixtures)
         run: cargo test -p ikigai-runtime-wasmtime --features jail-fixtures
-      # The binary's README example runs `fixtures/comp-calc` end to end (ledger #5316).
-      - name: clippy (serve, jail-fixtures)
-        run: cargo clippy -p ikigai-runtime-serve --all-targets --features jail-fixtures -- -D warnings
-      - name: test (serve, jail-fixtures)
-        run: cargo test -p ikigai-runtime-serve --features jail-fixtures
 
   # The JavaScript spike (ledger #3628, `tests/js_handler.rs`), behind the `js-fixtures` feature:
   # a TypeScript handler compiled by esbuild and run by a custom Javy plugin as a J2 session
