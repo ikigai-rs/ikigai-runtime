@@ -12,8 +12,11 @@
   refuses a root capability, so no app reaches it through an alias or a composition. A Sink
   takes its bytes in `content`. A damaged artifact is replaced by adding it again, and the list
   shows it as damaged. `AppSlot` mounts an app from the store and replaces it by digest while it
-  runs; `replace_and_cut` also renews the kernel's list of actions. `ComponentEngine::forget`
-  drops an in-memory compiled form.
+  runs; `replace_and_cut` also renews the kernel's list of actions. A mount or replace that is
+  dropped before it finishes (a host's timeout) or panics gives back the app name and the
+  digest it marked, so the name can be mounted and the digest deleted without a restart. Each
+  verb's summary says the scope it needs must be named and that a root capability is refused.
+  `ComponentEngine::forget` drops an in-memory compiled form.
 - **The compiled-form cache is named by BLAKE3** (ledger #5315). `compat_hash` was Rust's
   `DefaultHasher` over wasmtime's compatibility hash, which may change between Rust releases; it
   is now a BLAKE3 digest over that hash and the wasmtime line (`wasmtime-50-b3-{32 hex}`).

@@ -277,7 +277,11 @@ impl ArtifactStore {
     }
 
     fn marks(&self) -> MutexGuard<'_, Marks> {
-        self.marks.lock().expect("the store's marks")
+        // No lock is held across anything that can panic, but a guard's drop may run while a
+        // panic unwinds: take the marks back rather than panic twice.
+        self.marks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn path_of(&self, digest: &ArtifactDigest) -> PathBuf {
@@ -565,6 +569,36 @@ impl ArtifactStore {
         Ok(())
     }
 
+    /// Claim the slot `app` and mark `digest`, as [`claim_slot`](Self::claim_slot), held by a
+    /// guard that gives both back if it is dropped before it is disarmed.
+    fn claim_slot_guarded<'a>(
+        &'a self,
+        app: &'a str,
+        digest: &'a ArtifactDigest,
+    ) -> Result<MarkGuard<'a>> {
+        self.claim_slot(app, digest)?;
+        Ok(MarkGuard {
+            store: self,
+            app,
+            digest,
+            mark: Mark::Slot,
+            armed: true,
+        })
+    }
+
+    /// Mark `digest` in use by `app`, held by a guard that takes the mark off if it is dropped
+    /// before it is disarmed.
+    fn pin_guarded<'a>(&'a self, app: &'a str, digest: &'a ArtifactDigest) -> MarkGuard<'a> {
+        self.pin(app, digest);
+        MarkGuard {
+            store: self,
+            app,
+            digest,
+            mark: Mark::Pin,
+            armed: true,
+        }
+    }
+
     fn release_slot(&self, app: &str, digest: &ArtifactDigest) {
         self.marks().slots.remove(app);
         self.unpin(app, digest);
@@ -590,6 +624,45 @@ impl ArtifactStore {
             return true;
         }
         false
+    }
+}
+
+enum Mark {
+    /// The app's name and its digest, from [`ArtifactStore::claim_slot`].
+    Slot,
+    /// The digest only, from [`ArtifactStore::pin`].
+    Pin,
+}
+
+/// A mark taken before an `await` that may never finish: if the future is dropped (a host's
+/// timeout) or the step panics, the drop gives the mark back, so the name can be mounted and the
+/// digest deleted again. Disarmed once the step succeeds and the mark is kept.
+struct MarkGuard<'a> {
+    store: &'a ArtifactStore,
+    app: &'a str,
+    digest: &'a ArtifactDigest,
+    mark: Mark,
+    armed: bool,
+}
+
+impl MarkGuard<'_> {
+    /// Keep the mark: the step succeeded, and its owner now gives it back.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for MarkGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        match self.mark {
+            Mark::Slot => self.store.release_slot(self.app, self.digest),
+            Mark::Pin => {
+                self.store.unpin(self.app, self.digest);
+            }
+        }
     }
 }
 
@@ -772,13 +845,19 @@ impl Endpoint for ListEndpoint {
             )
             .action(
                 ActionSpec::new(Verb::Source)
-                    .summary("List the artifacts held, as a JSON array.")
+                    .summary(concat!(
+                        "List the artifacts held, as a JSON array.",
+                        " The capability must name `urn:cap:runtime:artifact:read`; a root capability is refused."
+                    ))
                     .output("application/json")
                     .requires(ARTIFACT_READ),
             )
             .action(
                 ActionSpec::new(Verb::Exists)
-                    .summary("Whether the store is served here: always true.")
+                    .summary(concat!(
+                        "Whether the store is served here: always true.",
+                        " The capability must name `urn:cap:runtime:artifact:read`; a root capability is refused."
+                    ))
                     .output("text/plain")
                     .requires(ARTIFACT_READ),
             )
@@ -870,7 +949,10 @@ impl Endpoint for AtomEndpoint {
             )
             .action(
                 ActionSpec::new(Verb::Source)
-                    .summary("Read the artifact's bytes, checked against its digest.")
+                    .summary(concat!(
+                        "Read the artifact's bytes, checked against its digest.",
+                        " The capability must name `urn:cap:runtime:artifact:read`; a root capability is refused."
+                    ))
                     .input(digest_input())
                     .output("application/wasm")
                     .requires(ARTIFACT_READ),
@@ -879,7 +961,8 @@ impl Endpoint for AtomEndpoint {
                 ActionSpec::new(Verb::Sink)
                     .summary(
                         "Add an artifact. Its bytes must hash to the digest; bytes already held \
-                         change nothing.",
+                         change nothing. The capability must name \
+                         `urn:cap:runtime:artifact:write`; a root capability is refused.",
                     )
                     .input(digest_input())
                     .input(
@@ -895,14 +978,20 @@ impl Endpoint for AtomEndpoint {
             )
             .action(
                 ActionSpec::new(Verb::Exists)
-                    .summary("Whether the artifact is held: `true` or `false`.")
+                    .summary(concat!(
+                        "Whether the artifact is held: `true` or `false`.",
+                        " The capability must name `urn:cap:runtime:artifact:read`; a root capability is refused."
+                    ))
                     .input(digest_input())
                     .output("text/plain")
                     .requires(ARTIFACT_READ),
             )
             .action(
                 ActionSpec::new(Verb::Delete)
-                    .summary("Remove the artifact; refused while a mounted app uses it.")
+                    .summary(concat!(
+                        "Remove the artifact; refused while a mounted app uses it.",
+                        " The capability must name `urn:cap:runtime:artifact:write`; a root capability is refused."
+                    ))
                     .input(digest_input())
                     .output("text/plain")
                     .requires(ARTIFACT_WRITE),
@@ -1033,8 +1122,8 @@ impl AppSlot {
         digest: &ArtifactDigest,
         config: AppConfig,
     ) -> std::result::Result<Self, ReplaceError> {
-        store
-            .claim_slot(&config.app, digest)
+        let claimed = store
+            .claim_slot_guarded(&config.app, digest)
             .map_err(|error| ReplaceError {
                 app: config.app.clone(),
                 digest: digest.clone(),
@@ -1042,13 +1131,10 @@ impl AppSlot {
                 step: ReplaceStep::Check,
                 error: Box::new(error),
             })?;
-        let space = match prepare(&engine, &store, digest, &config, None).await {
-            Ok(space) => space,
-            Err(refused) => {
-                store.release_slot(&config.app, digest);
-                return Err(refused);
-            }
-        };
+        // A refusal, a panic or a dropped future all drop `claimed`, which gives the name and the
+        // digest back.
+        let space = prepare(&engine, &store, digest, &config, None).await?;
+        claimed.disarm();
         let thread = thread_of(&config.app);
         Ok(AppSlot {
             current: RwLock::new(Arc::new(Mounted::new(digest.clone(), space, &thread))),
@@ -1089,20 +1175,13 @@ impl AppSlot {
         let from = self.digest();
         let moving = &from != digest;
         let started = Instant::now();
-        // Marked before the load, so a Delete cannot remove it while it is prepared.
-        if moving {
-            self.store.pin(&self.config.app, digest);
+        // Marked before the load, so a Delete cannot remove it while it is prepared. A refusal,
+        // a panic or a dropped future drop the guard, which takes the mark off again.
+        let pinned = moving.then(|| self.store.pin_guarded(&self.config.app, digest));
+        let space = prepare(&self.engine, &self.store, digest, &self.config, Some(&from)).await?;
+        if let Some(pinned) = pinned {
+            pinned.disarm();
         }
-        let space =
-            match prepare(&self.engine, &self.store, digest, &self.config, Some(&from)).await {
-                Ok(space) => space,
-                Err(refused) => {
-                    if moving {
-                        self.store.unpin(&self.config.app, digest);
-                    }
-                    return Err(refused);
-                }
-            };
         let prepared_in = started.elapsed();
         let mounted = Arc::new(Mounted::new(digest.clone(), space, &self.thread()));
         *self.current.write().expect("the slot") = mounted;
@@ -1149,6 +1228,8 @@ async fn prepare(
         step,
         error: Box::new(error),
     };
+    #[cfg(test)]
+    tests::interrupt(&config.app).await;
     let artifact = store
         .get(digest)
         .map_err(|e| refuse(ReplaceStep::Load, e))?;
@@ -1256,6 +1337,8 @@ mod tests {
     use super::*;
     use ikigai_core::Bindings;
     use ikigai_runtime::HostResolver;
+
+    use crate::component::World;
 
     fn request(target: &str) -> Request {
         Request::new(Verb::Source, ikigai_core::Iri::parse(target).unwrap())
@@ -1383,5 +1466,201 @@ mod tests {
         .validate()
         .unwrap();
         ListEndpoint { store }.describe().validate().unwrap();
+    }
+
+    /// What [`prepare`] does first for an app named here, so a test can stop a mount or a
+    /// replace while it holds its marks: no fixture's `describe` can pause.
+    #[derive(Clone, Copy)]
+    enum Interrupt {
+        /// Never finish: the caller drops the future, as a host's timeout does.
+        Pause,
+        /// Panic, as a step that panics does.
+        Panic,
+    }
+
+    static INTERRUPTS: Mutex<BTreeMap<String, Interrupt>> = Mutex::new(BTreeMap::new());
+
+    fn interrupt_app(app: &str, how: Option<Interrupt>) {
+        let mut interrupts = INTERRUPTS.lock().unwrap_or_else(|e| e.into_inner());
+        match how {
+            Some(how) => interrupts.insert(app.to_string(), how),
+            None => interrupts.remove(app),
+        };
+    }
+
+    pub(super) async fn interrupt(app: &str) {
+        let how = INTERRUPTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(app)
+            .copied();
+        match how {
+            Some(Interrupt::Pause) => futures::future::pending::<()>().await,
+            Some(Interrupt::Panic) => panic!("the test panics the mount of `{app}`"),
+            None => {}
+        }
+    }
+
+    fn component(n: u32) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(component
+    (core module $m (func (export "version") (result i32) i32.const {n}))
+    (core instance $i (instantiate $m))
+    (func $version (result u32) (canon lift (core func $i "version")))
+    (instance $v (export "version" (func $version)))
+    (export "acme:v/v" (instance $v))
+)"#
+        ))
+        .expect("a component")
+    }
+
+    fn marked_store(name: &str) -> Arc<ArtifactStore> {
+        let dir = std::env::temp_dir().join(format!(
+            "ikigai-artifacts-unit-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        Arc::new(ArtifactStore::new(dir))
+    }
+
+    fn engine() -> ComponentEngine {
+        ComponentEngine::new(ikigai_runtime::Limits::fuel(u64::MAX)).expect("an engine")
+    }
+
+    /// Poll `future` once: it must be waiting, inside `prepare`.
+    fn poll_once<F: std::future::Future>(future: &mut std::pin::Pin<Box<F>>) {
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(future.as_mut().poll(&mut cx).is_pending(), "it waits");
+    }
+
+    fn assert_unmarked(store: &ArtifactStore, app: &str, digest: &ArtifactDigest) {
+        let marks = store.marks();
+        assert!(
+            !marks.slots.contains(app),
+            "the name `{app}` is still claimed"
+        );
+        assert!(
+            !marks.in_use.contains_key(digest),
+            "{digest} is still marked in use"
+        );
+    }
+
+    #[test]
+    fn a_mount_dropped_partway_gives_back_its_name_and_digest() {
+        let store = marked_store("dropped-mount");
+        let digest = ArtifactDigest::of(&component(1));
+        store.put(&digest, &component(1)).unwrap();
+        interrupt_app("dropped", Some(Interrupt::Pause));
+        let mut mount = Box::pin(AppSlot::mount(
+            engine(),
+            Arc::clone(&store),
+            &digest,
+            AppConfig::new("dropped", World::Endpoint),
+        ));
+        poll_once(&mut mount);
+        // Partway, the name and the digest are held: a Delete is refused.
+        assert!(matches!(store.delete(&digest), Err(Error::Conflict(_))));
+        drop(mount);
+        assert_unmarked(&store, "dropped", &digest);
+        interrupt_app("dropped", None);
+        // The name mounts again, and once that slot is gone the digest can be deleted.
+        let slot = futures::executor::block_on(AppSlot::mount(
+            engine(),
+            Arc::clone(&store),
+            &digest,
+            AppConfig::new("dropped", World::Endpoint),
+        ))
+        .expect("mounts again");
+        drop(slot);
+        store.delete(&digest).expect("deleted");
+    }
+
+    #[test]
+    fn a_mount_that_panics_gives_back_its_name_and_digest() {
+        use futures::FutureExt as _;
+        let store = marked_store("panicked-mount");
+        let digest = ArtifactDigest::of(&component(1));
+        store.put(&digest, &component(1)).unwrap();
+        interrupt_app("panicked", Some(Interrupt::Panic));
+        let mount = std::panic::AssertUnwindSafe(AppSlot::mount(
+            engine(),
+            Arc::clone(&store),
+            &digest,
+            AppConfig::new("panicked", World::Endpoint),
+        ))
+        .catch_unwind();
+        assert!(futures::executor::block_on(mount).is_err(), "it panicked");
+        interrupt_app("panicked", None);
+        assert_unmarked(&store, "panicked", &digest);
+        store.delete(&digest).expect("deleted");
+    }
+
+    #[test]
+    fn a_replace_dropped_partway_or_panicking_takes_its_mark_off_the_new_digest() {
+        use futures::FutureExt as _;
+        let store = marked_store("dropped-replace");
+        let first = ArtifactDigest::of(&component(1));
+        store.put(&first, &component(1)).unwrap();
+        let next = ArtifactDigest::of(&component(2));
+        store.put(&next, &component(2)).unwrap();
+        let slot = futures::executor::block_on(AppSlot::mount(
+            engine(),
+            Arc::clone(&store),
+            &first,
+            AppConfig::new("replaced", World::Endpoint),
+        ))
+        .expect("mounted");
+
+        interrupt_app("replaced", Some(Interrupt::Pause));
+        let mut replace = Box::pin(slot.replace(&next));
+        poll_once(&mut replace);
+        assert!(matches!(store.delete(&next), Err(Error::Conflict(_))));
+        drop(replace);
+        assert!(!store.marks().in_use.contains_key(&next), "still marked");
+
+        interrupt_app("replaced", Some(Interrupt::Panic));
+        let replace = std::panic::AssertUnwindSafe(slot.replace(&next)).catch_unwind();
+        assert!(futures::executor::block_on(replace).is_err(), "it panicked");
+        interrupt_app("replaced", None);
+        assert!(!store.marks().in_use.contains_key(&next), "still marked");
+
+        // The old app still serves from its own mark, and the new digest can go.
+        assert_eq!(slot.digest(), first);
+        assert!(matches!(store.delete(&first), Err(Error::Conflict(_))));
+        store.delete(&next).expect("deleted");
+    }
+
+    /// Under a root capability `urn:kernel:actions` offers the store's verbs, and the store then
+    /// refuses root: each verb's summary says so, naming the scope it needs.
+    #[test]
+    fn every_verb_says_its_scope_must_be_named_and_root_is_refused() {
+        let store = Arc::new(ArtifactStore::new(
+            std::env::temp_dir().join("never-written"),
+        ));
+        let atom = AtomEndpoint {
+            store: Arc::clone(&store),
+        }
+        .describe();
+        let list = ListEndpoint { store }.describe();
+        let actions: Vec<_> = atom.actions.iter().chain(list.actions.iter()).collect();
+        assert_eq!(actions.len(), 6);
+        for action in actions {
+            let [scope] = action.requires.as_slice() else {
+                panic!("{:?} requires one scope", action.verb);
+            };
+            assert!(
+                action.summary.contains(&format!("must name `{scope}`")),
+                "{:?}: {}",
+                action.verb,
+                action.summary
+            );
+            assert!(
+                action.summary.ends_with("a root capability is refused."),
+                "{:?}: {}",
+                action.verb,
+                action.summary
+            );
+        }
     }
 }

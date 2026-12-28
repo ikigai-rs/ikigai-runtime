@@ -80,6 +80,8 @@ old artifact, and a failed step leaves the old one answering and names the step.
 `replace_and_cut` also cuts the kernel's cached answers of the old app and renews its list of
 actions; a plain `replace` leaves both as they were. The digest is marked in use before it is
 loaded, so a Delete of it is `Conflict`, naming the app, from the start of the mount or replace.
+A mount or replace dropped before it finishes (a host's timeout) or that panics gives the mark
+and the app name back.
 One slot per app name on one store. One process opens a store directory at a time.
 
 Measured (release build, Intel i7-11800H, Linux; `cargo test --release -p ikigai-runtime-wasmtime
