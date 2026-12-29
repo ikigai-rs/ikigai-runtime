@@ -470,9 +470,30 @@ fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
         .unwrap_or_else(|| panic!("{out}"));
     for scope in [
         "urn:cap:fs:read:/tmp (this host has no jail root",
-        "urn:cap:env:HOME (",
-        "urn:cap:net:example.com (",
+        "urn:cap:env:HOME (this host has no environment values",
+        "urn:cap:net:example.com (the endpoint world has no WASI",
     ] {
         assert!(unusable.contains(scope), "{unusable}");
     }
+
+    // In the app world a network grant is usable, so it is held; the others still are not.
+    let text = std::fs::read_to_string(&declaration).unwrap();
+    std::fs::write(
+        &declaration,
+        text.replace("wall\" .\n", "wall\" ; rt:world rt:AppWorld .\n"),
+    )
+    .unwrap();
+    let (ok, out, said) = run(&[
+        "check",
+        s(&declaration),
+        "--store",
+        s(&dir.join("store")),
+        "--config-home",
+        s(&dir.join("config")),
+    ]);
+    assert!(ok, "{said}");
+    assert!(
+        out.contains("  Holds before any caller: urn:cap:clock:wall, urn:cap:net:example.com\n"),
+        "{out}"
+    );
 }

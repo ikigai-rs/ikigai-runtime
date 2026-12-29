@@ -147,15 +147,22 @@ pub fn holds(grant: Option<&BTreeSet<String>>, ceiling: &BTreeSet<String>) -> Ca
     }
 }
 
-/// Why this host cannot serve `scope` to an app, if it cannot: it mounts, and every call that
-/// uses it is refused.
-pub fn unusable(scope: &str) -> Option<&'static str> {
+/// Why this host cannot serve `scope` to an app in `world`, if it cannot: it mounts, and every
+/// call that uses it is refused or finds nothing. A file grant needs a jail root and an
+/// environment grant needs values, which this host has neither of; a network grant opens a
+/// socket or HTTP only in the app world.
+pub fn unusable(
+    scope: &str,
+    world: ikigai_runtime_wasmtime::component::World,
+) -> Option<&'static str> {
     if scope.starts_with("urn:cap:fs:") {
         Some("this host has no jail root, so a file grant mounts but every file call is refused")
     } else if scope.starts_with("urn:cap:env:") {
-        Some("this host passes no environment to an app")
-    } else if scope.starts_with("urn:cap:net:") {
-        Some("this host gives an app no network transport")
+        Some("this host has no environment values for an app, so a granted name reads as absent")
+    } else if scope.starts_with("urn:cap:net:")
+        && world == ikigai_runtime_wasmtime::component::World::Endpoint
+    {
+        Some("the endpoint world has no WASI, so a network grant opens nothing; use rt:AppWorld")
     } else if scope == ikigai_runtime_wasmtime::ARTIFACT_READ
         || scope == ikigai_runtime_wasmtime::ARTIFACT_WRITE
     {

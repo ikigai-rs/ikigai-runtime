@@ -190,10 +190,11 @@ asks `urn:runtime:app:calc:calc:add` with `a=2` and `b=40` (for example `ikigai 
 runtime.sock urn:runtime:app:calc:calc:add a=2 b=40`) and is answered `42`. The socket's kernel
 renders contracts, so `urn:kernel:catalog` and each app's contract can be read over it.
 
-**What this host cannot serve.** It has no jail root, no environment values and no network
-transport for an app. A file grant (`urn:cap:fs:…`) mounts, but every file call is refused
-("this host has no jail root"); an environment grant (`urn:cap:env:…`) reads as absent; a
-network grant (`urn:cap:net:…`) is not usable. `check` lists such a scope under `Held but not
+**What this host cannot serve.** It has no jail root and no environment values for an app. A
+file grant (`urn:cap:fs:…`) mounts, but every file call is refused ("this host has no jail
+root"); an environment grant (`urn:cap:env:…`) reads as absent. A network grant
+(`urn:cap:net:…`) opens a socket or HTTP only in the app world (`rt:AppWorld`); in the
+endpoint world it opens nothing. `check` lists such a scope under `Held but not
 usable on this host`, never as held, and it never lists the artifact store's two scopes, which
 the runtime strips from every app.
 

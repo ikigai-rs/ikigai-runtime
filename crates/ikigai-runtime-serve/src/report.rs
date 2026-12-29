@@ -103,7 +103,7 @@ pub fn check(
         }
         let usable: BTreeSet<String> = held
             .iter()
-            .filter(|s| unusable(s).is_none())
+            .filter(|s| unusable(s, app.world).is_none())
             .cloned()
             .collect();
         out += &format!("  Holds before any caller: {}\n", scopes(&usable));
@@ -134,7 +134,7 @@ pub fn check(
         }
         let unserved: Vec<String> = held
             .iter()
-            .filter_map(|s| unusable(s).map(|why| format!("{} ({why})", escape(s))))
+            .filter_map(|s| unusable(s, app.world).map(|why| format!("{} ({why})", escape(s))))
             .collect();
         if !unserved.is_empty() {
             out += &format!(
