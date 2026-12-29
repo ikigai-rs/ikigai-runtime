@@ -64,6 +64,7 @@ async fn a_declaration_that_asks_for_more_than_is_granted_gets_only_what_is_gran
         &declaration,
         host.grants(),
         &ikigai_runtime_wasmtime::ArtifactStore::new(dir.join("store")),
+        &Ok(()),
     );
     assert!(text.contains("App math\n"), "{text}");
     assert!(
@@ -203,7 +204,7 @@ fn geo(target: &str) -> String {
             "geo",
             GEO,
             &format!(
-                " ; rt:import [ rt:function \"acme:geo/lookup.find\" ; rt:verb rt:Source ; \
+                " ; rt:import [ rt:function \"acme:geo/lookup.find\" ; ik:verb \"Source\" ; \
                  rt:target <urn:runtime:app:nums:nums:{target}> ]"
             )
         )
@@ -417,13 +418,19 @@ fn the_shape_parses_and_names_every_term_the_reader_takes() {
     }
     for term in [
         "name", "artifact", "bundle", "world", "import", "write", "pure", "ceiling", "function",
-        "verb", "target",
+        "target",
     ] {
         assert!(
             paths.contains(&format!("<{}{term}>", ikigai_runtime_serve::RT)),
             "the shape has no sh:path rt:{term}: {paths:?}"
         );
     }
+    // The verb is core's: `ik:verb "Source"`, and the runtime has no verb terms of its own.
+    assert!(
+        paths.contains("<https://ikigai-rs.dev/ns#verb>"),
+        "{paths:?}"
+    );
+    assert!(!shape.contains("rt:verb") && !shape.contains("rt:Source"));
 }
 
 #[tokio::test]

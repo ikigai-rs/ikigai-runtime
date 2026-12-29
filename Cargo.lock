@@ -1082,8 +1082,10 @@ dependencies = [
  "ikigai-resolve",
  "ikigai-runtime",
  "ikigai-runtime-wasmtime",
+ "ikigai-vocab",
  "oxrdf",
  "oxttl",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -1120,6 +1122,16 @@ name = "ikigai-runtime-wit"
 version = "0.5.0"
 dependencies = [
  "wit-parser 0.261.0",
+]
+
+[[package]]
+name = "ikigai-vocab"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79551df851b1b697a9789c48118087e9556e2d49bb2d6897c1cfb06f2a3c3275"
+dependencies = [
+ "ikigai-core",
+ "serde_json",
 ]
 
 [[package]]

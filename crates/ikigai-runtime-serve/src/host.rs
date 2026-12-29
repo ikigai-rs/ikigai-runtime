@@ -10,18 +10,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use async_trait::async_trait;
-use ikigai_core::Result;
 use ikigai_core::{
-    build, Description, Endpoint, Fallback, Invocation, Iri, Kernel, Registry, Representation,
-    Request, Resolution, Scope, Space, SpaceEntry, Verb,
+    build, Endpoint, Fallback, Iri, Kernel, Registry, Request, Resolution, Scope, Space,
+    SpaceEntry, Verb,
 };
 use ikigai_runtime::{Capability, Error, Limits};
 use ikigai_runtime_wasmtime::component::{AppConfig, ComponentEngine, ComponentSpace};
-use ikigai_runtime_wasmtime::{ArtifactKind, ArtifactStore};
+use ikigai_runtime_wasmtime::{address, ArtifactKind, ArtifactStore, Threaded};
 
 use crate::declaration::{
-    parse, plain_error, AppDeclaration, DeclError, Declaration, MAX_DECLARATION_BYTES,
+    escape, parse, plain_error, AppDeclaration, DeclError, Declaration, MAX_DECLARATION_BYTES,
 };
 use crate::grants::{holds, ConfigGrants};
 
@@ -33,7 +31,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A log that writes each line to standard error.
 pub fn stderr_log() -> Log {
-    Arc::new(|line: &str| eprintln!("ikigai-runtime: {line}"))
+    Arc::new(|line: &str| eprintln!("ikigai-runtime: {}", escape(line)))
 }
 
 /// One app running: what it was mounted from, and its space.
@@ -52,6 +50,36 @@ pub struct Prepared {
     pub changes: Vec<String>,
     /// The apps whose answers are cut when this is applied.
     cut: BTreeSet<String>,
+    /// Whether the routes changed: then every answer a route or an app gave is cut, since a
+    /// route may now lead elsewhere or shadow an app's own name.
+    routes_changed: bool,
+    /// Notes said once, when it is applied: an app added with no grant.
+    pub notes: Vec<String>,
+}
+
+/// Why a declaration was not applied, and whether to try the same file again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// One plain sentence.
+    pub reason: String,
+    /// The step that failed was loading an artifact from the store: adding it may be all it
+    /// takes, so the same file is tried again on the next look.
+    pub retry: bool,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Refusal {
+        Refusal {
+            reason,
+            retry: false,
+        }
+    }
 }
 
 /// The host: the kernel the socket serves, and the apps in it.
@@ -78,7 +106,12 @@ impl Host {
             current: RwLock::new(Arc::new(Fallback::new(Vec::new()))),
             arrangement: RwLock::new(None),
         });
-        let kernel = Arc::new(Kernel::new(Arc::clone(&root) as Arc<dyn Space>));
+        // With core's Meta renderer, so a caller can read an app's contract (and
+        // `urn:kernel:catalog`) and call it by its named arguments.
+        let kernel = Arc::new(Kernel::with_meta_renderer(
+            Arc::clone(&root) as Arc<dyn Space>,
+            Arc::new(ikigai_vocab::TurtleRenderer),
+        ));
         Ok(Host {
             engine,
             store,
@@ -120,7 +153,7 @@ impl Host {
     }
 
     /// Validate `turtle` whole: parse it and prepare every app that changed. Nothing moves.
-    pub async fn prepare(&self, turtle: &str) -> std::result::Result<Prepared, String> {
+    pub async fn prepare(&self, turtle: &str) -> std::result::Result<Prepared, Refusal> {
         let declaration = parse(turtle).map_err(|e| e.to_string())?;
         self.prepare_declaration(declaration).await
     }
@@ -128,10 +161,11 @@ impl Host {
     async fn prepare_declaration(
         &self,
         declaration: Declaration,
-    ) -> std::result::Result<Prepared, String> {
+    ) -> std::result::Result<Prepared, Refusal> {
         let running = self.running.lock().expect("the apps").clone();
         let mut apps = BTreeMap::new();
         let mut changes = Vec::new();
+        let mut notes = Vec::new();
         let mut cut = BTreeSet::new();
         for (name, app) in &declaration.apps {
             let holding = holds(self.grants.of(name), &app.ceiling);
@@ -144,6 +178,11 @@ impl Host {
                 cut.insert(name.clone());
             } else {
                 changes.push(format!("app {name} added, running {}", app.artifact));
+                if !running.is_empty() && self.grants.of(name).is_none() {
+                    notes.push(format!(
+                        "note: app {name} is declared but has no grant in the config home, so it runs with none"
+                    ));
+                }
             }
             let space = self.mount(app, holding.clone()).await?;
             apps.insert(
@@ -181,12 +220,13 @@ impl Host {
                 }
                 said
             })?;
-            layers.push(routes);
+            layers.push(Arc::new(RoutesSpace { inner: routes }));
         }
         for app in apps.values() {
             layers.push(Arc::clone(&app.space) as Arc<dyn Space>);
         }
-        if declaration.arrangement != self.root.arrangement() {
+        let routes_changed = declaration.arrangement != self.root.arrangement();
+        if routes_changed {
             changes.push("the routes changed".to_string());
         }
         Ok(Prepared {
@@ -195,17 +235,43 @@ impl Host {
             root: Arc::new(Fallback::new(layers)),
             changes,
             cut,
+            routes_changed,
+            notes,
         })
     }
 
     /// Swap `prepared` in: the root moves, then the answers of every app that changed or left
     /// are cut, and the kernel renews its list of actions.
     pub fn apply(&self, prepared: Prepared) -> Vec<String> {
+        for note in &prepared.notes {
+            (self.log)(&escape(note));
+        }
         *self.root.current.write().expect("the root") = prepared.root;
         *self.root.arrangement.write().expect("the routes") = prepared.declaration.arrangement;
-        *self.running.lock().expect("the apps") = prepared.apps;
-        for app in &prepared.cut {
+        let old = std::mem::replace(&mut *self.running.lock().expect("the apps"), prepared.apps);
+        let mut cut = prepared.cut;
+        if prepared.routes_changed {
+            // A route may have moved, gone, or come to shadow an app's own name: every answer a
+            // route gave, and every answer an app gave, may now be another's.
+            self.kernel.cut(ROUTES_THREAD.to_string());
+            cut.extend(old.keys().cloned());
+            cut.extend(self.running.lock().expect("the apps").keys().cloned());
+        }
+        for app in &cut {
             self.kernel.cut(thread_of(app));
+        }
+        // A digest no app runs any more leaves the engine's memory.
+        let running: BTreeSet<_> = self
+            .running
+            .lock()
+            .expect("the apps")
+            .values()
+            .map(|a| a.declaration.artifact.clone())
+            .collect();
+        for app in old.values() {
+            if !running.contains(&app.declaration.artifact) {
+                self.engine.forget(&app.declaration.artifact);
+            }
         }
         self.kernel.bindings_changed();
         prepared.changes
@@ -213,6 +279,11 @@ impl Host {
 
     /// Validate and apply `turtle`; on a refusal nothing moves and the reason is returned.
     pub async fn load(&self, turtle: &str) -> std::result::Result<Vec<String>, String> {
+        self.load_or_refuse(turtle).await.map_err(|r| r.reason)
+    }
+
+    /// [`load`](Self::load), saying whether a refusal is worth trying again unchanged.
+    pub async fn load_or_refuse(&self, turtle: &str) -> std::result::Result<Vec<String>, Refusal> {
         let prepared = self.prepare(turtle).await?;
         Ok(self.apply(prepared))
     }
@@ -227,7 +298,7 @@ impl Host {
         &self,
         app: &AppDeclaration,
         holding: Capability,
-    ) -> std::result::Result<Arc<AppSpace>, String> {
+    ) -> std::result::Result<Arc<AppSpace>, Refusal> {
         let refuse = |step: &str, e: &Error| {
             format!(
                 "app {} was not started from {}: the {step} step failed: {}",
@@ -236,23 +307,23 @@ impl Host {
                 plain_error(e)
             )
         };
-        let artifact = self
-            .store
-            .get(&app.artifact)
-            .map_err(|e| refuse("load", &e))?;
+        let artifact = self.store.get(&app.artifact).map_err(|e| Refusal {
+            reason: refuse("load", &e),
+            retry: true,
+        })?;
         match ArtifactKind::of(artifact.bytes()) {
             Ok(ArtifactKind::Component) => {}
             Ok(ArtifactKind::CoreModule) => {
-                return Err(format!(
+                return Err(Refusal::from(format!(
                     "app {} was not started from {}: it is a core module, and a declared app is a component",
                     app.name, app.artifact
-                ))
+                )))
             }
             Err(why) => {
-                return Err(format!(
+                return Err(Refusal::from(format!(
                     "app {} was not started from {}: {why}",
                     app.name, app.artifact
-                ))
+                )))
             }
         }
         let bindings = app.bindings().map_err(|e| refuse("bind", &e))?;
@@ -270,6 +341,38 @@ impl Host {
             .mount(&artifact, config)
             .await
             .map_err(|e| refuse("mount", &e))?;
+        // A write that names no export would stay a cached read, and a binding that names no
+        // import binds nothing: both are refused, naming what there is.
+        let urns = space.urns();
+        for write in &app.writes {
+            if !urns.contains(write) {
+                return Err(Refusal::from(format!(
+                    "app {}: rt:write <{}> names no export of {}; its exports are: {}",
+                    app.name,
+                    write,
+                    app.artifact,
+                    list_or_none(&urns)
+                )));
+            }
+        }
+        if !app.imports.is_empty() {
+            let imported = self.engine.imported_functions(&artifact).map_err(|e| {
+                Refusal::from(format!(
+                    "app {} was not started from {}: the compile step failed: {e}",
+                    app.name, app.artifact
+                ))
+            })?;
+            for (import, _, _) in &app.imports {
+                if !imported.contains(import) {
+                    return Err(Refusal::from(format!(
+                        "app {}: rt:import binds {import}, which {} does not import; it imports: {}",
+                        app.name,
+                        app.artifact,
+                        list_or_none(&imported)
+                    )));
+                }
+            }
+        }
         Ok(Arc::new(AppSpace::new(space, thread_of(&app.name))))
     }
 }
@@ -303,6 +406,35 @@ fn describe_change(
         what.push("its declaration changed".to_string());
     }
     format!("app {}: {}", new.name, what.join("; "))
+}
+
+fn list_or_none(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The thread every routed answer hangs from: cut whenever the routes change.
+pub const ROUTES_THREAD: &str = "urn:runtime:routes";
+
+/// The routes core built, with every answer they give hanging from [`ROUTES_THREAD`], so a
+/// moved route, a removed one, or one over an app's own name serves no answer computed before.
+struct RoutesSpace {
+    inner: Arc<dyn Space>,
+}
+
+impl Space for RoutesSpace {
+    fn resolve(&self, request: &Request, scope: &Scope) -> Resolution {
+        self.inner.resolve(request, scope).map_endpoint(|inner| {
+            Arc::new(Threaded::new(inner, ROUTES_THREAD)) as Arc<dyn Endpoint>
+        })
+    }
+
+    fn entries(&self) -> Option<Vec<SpaceEntry>> {
+        self.inner.entries()
+    }
 }
 
 /// The notes said once at start (see [`Host::start_notes`]).
@@ -361,19 +493,13 @@ struct AppSpace {
     threaded: HashMap<usize, Arc<dyn Endpoint>>,
 }
 
-fn address(endpoint: &Arc<dyn Endpoint>) -> usize {
-    Arc::as_ptr(endpoint) as *const () as usize
-}
-
 impl AppSpace {
     fn new(space: ComponentSpace, thread: String) -> AppSpace {
         let threaded = space
             .endpoints()
             .map(|inner| {
-                let wrapper: Arc<dyn Endpoint> = Arc::new(Threaded {
-                    inner: Arc::clone(inner),
-                    thread: thread.clone(),
-                });
+                let wrapper: Arc<dyn Endpoint> =
+                    Arc::new(Threaded::new(Arc::clone(inner), thread.clone()));
                 (address(inner), wrapper)
             })
             .collect();
@@ -393,48 +519,6 @@ impl Space for AppSpace {
 
     fn entries(&self) -> Option<Vec<SpaceEntry>> {
         self.space.entries()
-    }
-}
-
-struct Threaded {
-    inner: Arc<dyn Endpoint>,
-    thread: String,
-}
-
-#[async_trait]
-impl Endpoint for Threaded {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        inv.depends_on(self.thread.clone());
-        self.inner.invoke(inv).await
-    }
-
-    async fn invoke_body(&self, inv: &Invocation<'_>) -> Result<Representation<ikigai_core::Body>> {
-        inv.depends_on(self.thread.clone());
-        self.inner.invoke_body(inv).await
-    }
-
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    fn describe(&self) -> Description {
-        self.inner.describe()
-    }
-
-    fn is_limiter(&self) -> bool {
-        self.inner.is_limiter()
-    }
-
-    fn forwards(&self) -> Option<ikigai_core::Forward> {
-        self.inner.forwards()
-    }
-
-    fn meta_failure(&self) -> Option<Error> {
-        self.inner.meta_failure()
-    }
-
-    fn confinement(&self) -> Option<ikigai_core::Topology> {
-        self.inner.confinement()
     }
 }
 
@@ -551,18 +635,23 @@ impl Watch {
         }
         self.pending = None;
         self.last = Some(hash);
-        match host.load(&text).await {
+        match host.load_or_refuse(&text).await {
             Ok(changes) => {
                 self.last_problem = None;
                 let path = self.file.path().display().to_string();
                 if changes.is_empty() {
-                    (host.log)(&format!("reloaded {path}: nothing changed"));
+                    (host.log)(&escape(&format!("reloaded {path}: nothing changed")));
                 } else {
-                    (host.log)(&format!("reloaded {path}: {}", changes.join("; ")));
+                    (host.log)(&escape(&format!("reloaded {path}: {}", changes.join("; "))));
                 }
                 Some(changes)
             }
             Err(problem) => {
+                if problem.retry {
+                    // The store may get the artifact without the file changing: look again.
+                    self.last = None;
+                    self.pending = Some(hash);
+                }
                 self.say_once(
                     host,
                     format!(
@@ -576,6 +665,7 @@ impl Watch {
     }
 
     fn say_once(&mut self, host: &Host, problem: String) {
+        let problem = escape(&problem);
         if self.last_problem.as_deref() != Some(problem.as_str()) {
             (host.log)(&problem);
             self.last_problem = Some(problem);

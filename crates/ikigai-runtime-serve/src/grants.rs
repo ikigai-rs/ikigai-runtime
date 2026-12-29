@@ -19,6 +19,34 @@ use std::path::{Path, PathBuf};
 
 use ikigai_core::Capability;
 
+use crate::declaration::{escape, invisible, plain_word};
+
+/// The file's object, its entries in order and every key kept, so a key given twice is seen.
+struct Pairs(Vec<(String, Vec<String>)>);
+
+impl<'de> serde::Deserialize<'de> for Pairs {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Pairs, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Pairs;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object of app names to lists of scopes")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Pairs, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = map.next_entry::<String, Vec<String>>()? {
+                    out.push(entry);
+                }
+                Ok(Pairs(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
 /// The file's name in the config home.
 pub const GRANTS_FILE: &str = "runtime-grants.json";
 
@@ -65,18 +93,35 @@ impl ConfigGrants {
 
     /// Parse the file's JSON.
     pub fn parse(bytes: &[u8]) -> Result<ConfigGrants, String> {
-        let apps: BTreeMap<String, Vec<String>> = serde_json::from_slice(bytes)
-            .map_err(|e| format!("it is not a JSON object of app names to lists of scopes: {e}"))?;
+        let apps: Vec<(String, Vec<String>)> = serde_json::from_slice::<Pairs>(bytes)
+            .map_err(|e| format!("it is not a JSON object of app names to lists of scopes: {e}"))?
+            .0;
         let mut out = BTreeMap::new();
         for (app, scopes) in apps {
+            if !plain_word(&app) || app.chars().any(invisible) {
+                return Err(format!(
+                    "the app name \"{}\" holds a space, a control, a direction or a zero-width character",
+                    escape(&app)
+                ));
+            }
             for scope in &scopes {
-                if !scope.starts_with("urn:cap:") {
+                if !scope.starts_with("urn:cap:") || !plain_word(scope) {
                     return Err(format!(
-                        "app \"{app}\" is granted \"{scope}\", which is not a urn:cap: scope"
+                        "app \"{}\" is granted \"{}\", which is not a urn:cap: scope with no space or control character",
+                        escape(&app),
+                        escape(scope)
                     ));
                 }
             }
-            out.insert(app, scopes.into_iter().collect());
+            if out
+                .insert(app.clone(), scopes.into_iter().collect())
+                .is_some()
+            {
+                return Err(format!(
+                    "app \"{}\" is named twice; give each app one entry",
+                    escape(&app)
+                ));
+            }
         }
         Ok(ConfigGrants {
             source: None,
@@ -91,12 +136,31 @@ impl ConfigGrants {
 }
 
 /// The capability an app holds before any caller: its config-home grant, narrowed to the
-/// declaration's ceiling. No grant is nothing, whatever the ceiling asks for. Never root.
+/// declaration's ceiling. No grant is nothing, whatever the ceiling asks for. Never root, and
+/// never the artifact store's two scopes, which the runtime strips from every app.
 pub fn holds(grant: Option<&BTreeSet<String>>, ceiling: &BTreeSet<String>) -> Capability {
     match grant {
         None => Capability::scoped(std::iter::empty::<String>()),
-        Some(granted) => {
-            Capability::scoped(granted.iter().cloned()).attenuate(ceiling.iter().cloned())
-        }
+        Some(granted) => ikigai_runtime_wasmtime::artifact_store::strip_artifact_scopes(
+            &Capability::scoped(granted.iter().cloned()).attenuate(ceiling.iter().cloned()),
+        ),
+    }
+}
+
+/// Why this host cannot serve `scope` to an app, if it cannot: it mounts, and every call that
+/// uses it is refused.
+pub fn unusable(scope: &str) -> Option<&'static str> {
+    if scope.starts_with("urn:cap:fs:") {
+        Some("this host has no jail root, so a file grant mounts but every file call is refused")
+    } else if scope.starts_with("urn:cap:env:") {
+        Some("this host passes no environment to an app")
+    } else if scope.starts_with("urn:cap:net:") {
+        Some("this host gives an app no network transport")
+    } else if scope == ikigai_runtime_wasmtime::ARTIFACT_READ
+        || scope == ikigai_runtime_wasmtime::ARTIFACT_WRITE
+    {
+        Some("the runtime strips the artifact store's scopes from every app")
+    } else {
+        None
     }
 }

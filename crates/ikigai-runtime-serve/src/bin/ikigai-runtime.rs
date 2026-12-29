@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ikigai_runtime_serve::declaration::escape;
 use ikigai_runtime_serve::host::stderr_log;
 use ikigai_runtime_serve::{report, ConfigGrants, DeclarationFile, Host, Watch};
 use ikigai_runtime_wasmtime::{parse_digest, ArtifactStore};
@@ -99,15 +100,25 @@ fn options() -> Result<Options, String> {
 }
 
 fn store_of(options: &Options) -> Result<Arc<ArtifactStore>, String> {
+    let store = store_dir(options)?;
+    std::fs::create_dir_all(&store)
+        .map_err(|e| format!("the store {} cannot be made: {e}", store.display()))?;
+    Ok(Arc::new(ArtifactStore::new(store)))
+}
+
+/// The store, for `check` and `list`: read only, never made.
+fn store_read(options: &Options) -> Result<Arc<ArtifactStore>, String> {
+    Ok(Arc::new(ArtifactStore::new(store_dir(options)?)))
+}
+
+fn store_dir(options: &Options) -> Result<PathBuf, String> {
     let dir = match &options.store {
         Some(dir) => dir.clone(),
         None => ikigai_core::config::data_home()
             .ok_or("there is no home directory for the store; give one with --store")?
             .join("runtime-artifacts"),
     };
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("the store {} cannot be made: {e}", dir.display()))?;
-    Ok(Arc::new(ArtifactStore::new(dir)))
+    Ok(dir)
 }
 
 fn grants_of(options: &Options) -> Result<ConfigGrants, String> {
@@ -127,7 +138,17 @@ fn read(path: &std::path::Path) -> Result<(DeclarationFile, String), String> {
     Ok((file, text))
 }
 
-fn run(options: Options) -> Result<(), String> {
+/// A command failed and said why (or `check` printed why the declaration cannot be served).
+struct Refused;
+
+impl From<String> for Refused {
+    fn from(problem: String) -> Refused {
+        eprintln!("ikigai-runtime: {}", escape(&problem));
+        Refused
+    }
+}
+
+fn run(options: Options) -> Result<(), Refused> {
     match options.command.as_str() {
         "add" => {
             let store = store_of(&options)?;
@@ -148,19 +169,27 @@ fn run(options: Options) -> Result<(), String> {
         "list" => {
             let (_, text) = read(&options.target)?;
             let declaration = ikigai_runtime_serve::parse(&text).map_err(|e| e.to_string())?;
-            print!("{}", report::list(&declaration, &*store_of(&options)?));
+            print!("{}", report::list(&declaration, &*store_read(&options)?));
             Ok(())
         }
         "check" => {
             let (_, text) = read(&options.target)?;
             let declaration = ikigai_runtime_serve::parse(&text).map_err(|e| e.to_string())?;
-            print!(
-                "{}",
-                report::check(&declaration, &grants_of(&options)?, &*store_of(&options)?)
-            );
+            let grants = grants_of(&options)?;
+            let store = store_read(&options)?;
+            // Prepare it as `serve` would (load, compile, bind, project, build the routes),
+            // and run nothing.
+            let host = Host::new(Arc::clone(&store), grants.clone(), Arc::new(|_: &str| {}))?;
+            let served = futures::executor::block_on(host.prepare(&text))
+                .map(|_| ())
+                .map_err(|r| r.reason);
+            print!("{}", report::check(&declaration, &grants, &store, &served));
+            if served.is_err() {
+                return Err(Refused);
+            }
             Ok(())
         }
-        _ => serve(options),
+        _ => Ok(serve(options)?),
     }
 }
 
@@ -171,11 +200,11 @@ fn serve(options: Options) -> Result<(), String> {
     let (file, text) = read(&options.target)?;
     let declaration = ikigai_runtime_serve::parse(&text).map_err(|e| e.to_string())?;
     for note in host.start_notes(&declaration) {
-        log(&note);
+        log(&escape(&note));
     }
     let started = futures::executor::block_on(host.load(&text))?;
     for change in started {
-        log(&change);
+        log(&escape(&change));
     }
     let socket = match options.socket {
         Some(path) => path,
@@ -204,15 +233,12 @@ fn main() -> ExitCode {
     let options = match options() {
         Ok(options) => options,
         Err(problem) => {
-            eprintln!("ikigai-runtime: {problem}.\n\n{USAGE}");
+            eprintln!("ikigai-runtime: {}.\n\n{USAGE}", escape(&problem));
             return ExitCode::from(2);
         }
     };
     match run(options) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(problem) => {
-            eprintln!("ikigai-runtime: {problem}");
-            ExitCode::FAILURE
-        }
+        Err(Refused) => ExitCode::FAILURE,
     }
 }

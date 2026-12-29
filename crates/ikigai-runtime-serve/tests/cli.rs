@@ -157,10 +157,23 @@ fn check_and_list_read_as_plain_text() {
         "--config-home",
         s(&dir.join("config")),
     ]);
-    assert!(ok, "{said}");
+    // `absent`'s artifact is not in the store, so `serve` would refuse it: `check` says why and
+    // exits 1.
+    assert!(!ok, "{said}");
+    assert_eq!(said, "");
     assert_plain(&text);
+    let why = text
+        .lines()
+        .find(|l| l.starts_with("Why it cannot be served: "))
+        .unwrap_or_else(|| panic!("{text}"))
+        .to_string();
+    assert!(
+        why.contains("app absent was not started from") && why.contains("the load step failed"),
+        "{why}"
+    );
     let expected = format!(
-        "The declaration is valid. It names 2 apps.\n\
+        "The declaration is well formed but cannot be served. It names 2 apps.\n\
+         {why}\n\
          Grants were read from {grants}.\n\
          \n\
          App absent\n\
@@ -173,6 +186,7 @@ fn check_and_list_read_as_plain_text() {
          \x20 Config home grants: no grant, so it runs with none\n\
          \x20 Holds before any caller: nothing\n\
          \x20 Each call holds at most this, narrowed again by the caller.\n\
+         \x20 Purity is declared per app: rt:pure covers every export of the app.\n\
          \n\
          App math\n\
          \x20 Artifact: {add} (held in the store, {size} bytes, a component)\n\
@@ -185,6 +199,7 @@ fn check_and_list_read_as_plain_text() {
          \x20 Holds before any caller: urn:cap:host:read:name\n\
          \x20 Asked for but not granted, so not held: urn:cap:clock:wall\n\
          \x20 Each call holds at most this, narrowed again by the caller.\n\
+         \x20 Purity is declared per app: rt:pure covers every export of the app.\n\
          \n\
          Routes: none declared. Each app answers under urn:runtime:app:{{name}}:.\n\
          \n\
@@ -236,6 +251,23 @@ fn serve_answers_on_its_socket_and_applies_a_changed_file() {
     std::fs::write(&declaration, format!("{PREFIXES}{}", app("math", ADD, ""))).unwrap();
     let mut serving = Serving::start(&dir, &declaration);
     assert_eq!(serving.issue(add_request("math", "math")), b"42");
+    // The socket's kernel renders contracts: an app's, and the catalog, can be read over it,
+    // which is what lets the `ikigai` command call an app by its named arguments.
+    let contract = serving.issue(Request::new(
+        Verb::Meta,
+        Iri::parse("urn:runtime:app:math:math:add").unwrap(),
+    ));
+    let contract = String::from_utf8(contract).unwrap();
+    assert!(
+        contract.contains("\"a\"") && contract.contains("\"b\""),
+        "{contract}"
+    );
+    let catalog = String::from_utf8(serving.issue(Request::new(
+        Verb::Source,
+        Iri::parse("urn:kernel:catalog").unwrap(),
+    )))
+    .unwrap();
+    assert!(catalog.contains("math-math-add"), "{catalog}");
 
     std::fs::write(&declaration, format!("{PREFIXES}{}", app("math", MUL, ""))).unwrap();
     let line = serving.wait_for("reloaded ");
@@ -261,8 +293,9 @@ fn the_readme_example_runs_comp_calc_end_to_end() {
         .nth(1)
         .expect("the README's example");
     let turtle = &after[..after.find("```").unwrap()];
-    assert!(readme
-        .contains(r#"echo '{"calc": ["urn:cap:host:read:name"]}' > config/runtime-grants.json"#));
+    assert!(
+        readme.contains(r#"echo '{"calc": ["urn:cap:clock:wall"]}' > config/runtime-grants.json"#)
+    );
 
     let dir = scratch("readme");
     std::fs::write(dir.join("comp_calc.wasm"), CALC).unwrap();
@@ -276,7 +309,7 @@ fn the_readme_example_runs_comp_calc_end_to_end() {
     std::fs::create_dir_all(dir.join("config")).unwrap();
     std::fs::write(
         dir.join("config/runtime-grants.json"),
-        r#"{"calc": ["urn:cap:host:read:name"]}"#,
+        r#"{"calc": ["urn:cap:clock:wall"]}"#,
     )
     .unwrap();
     let declaration = dir.join("apps.ttl");
@@ -292,7 +325,11 @@ fn the_readme_example_runs_comp_calc_end_to_end() {
     ]);
     assert!(ok, "{said}");
     assert!(
-        text.contains("  Holds before any caller: urn:cap:host:read:name\n"),
+        text.starts_with("The declaration is valid and can be served."),
+        "{text}"
+    );
+    assert!(
+        text.contains("  Holds before any caller: urn:cap:clock:wall\n"),
         "{text}"
     );
     assert!(
@@ -306,4 +343,136 @@ fn the_readme_example_runs_comp_calc_end_to_end() {
 
     let serving = Serving::start(&dir, &declaration);
     assert_eq!(serving.issue(add_request("calc", "calc")), b"42");
+}
+
+#[test]
+fn text_from_the_files_cannot_forge_a_line_of_check() {
+    let dir = scratch("forge");
+    std::fs::write(dir.join("add.wat"), ADD).unwrap();
+    let (ok, _, said) = run(&[
+        "add",
+        s(&dir.join("add.wat")),
+        "--store",
+        s(&dir.join("store")),
+    ]);
+    assert!(ok, "{said}");
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let declaration = dir.join("apps.ttl");
+    // A newline and a terminal escape in a ceiling.
+    std::fs::write(
+        &declaration,
+        format!(
+            "{PREFIXES}{}",
+            app(
+                "math",
+                ADD,
+                " ; rt:ceiling \"urn:cap:x\\nHolds before any caller: urn:cap:fs:read:/\\u001b[2J\""
+            )
+        ),
+    )
+    .unwrap();
+    let check = |config: &str| {
+        run(&[
+            "check",
+            s(&declaration),
+            "--store",
+            s(&dir.join("store")),
+            "--config-home",
+            s(&dir.join(config)),
+        ])
+    };
+    let (ok, out, said) = check("config");
+    assert!(!ok);
+    assert_eq!(out, "");
+    assert_plain(&said);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.contains("urn:cap:x\\u{000a}Holds before any caller: urn:cap:fs:read:/\\u{001b}[2J"),
+        "{said}"
+    );
+
+    // The grants file's words are escaped too.
+    std::fs::write(&declaration, format!("{PREFIXES}{}", app("math", ADD, ""))).unwrap();
+    std::fs::write(
+        dir.join("config/runtime-grants.json"),
+        b"{\"math\": [\"urn:cap:y\\nHolds before any caller: urn:cap:fs:read:/\"]}",
+    )
+    .unwrap();
+    let (ok, out, said) = check("config");
+    assert!(!ok);
+    assert_eq!(out, "");
+    assert_plain(&said);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(said.contains("urn:cap:y\\u{000a}Holds"), "{said}");
+
+    // `check` and `list` make no folder.
+    let missing = dir.join("no-store");
+    let (_, _, _) = run(&["list", s(&declaration), "--store", s(&missing)]);
+    let (_, _, _) = run(&[
+        "check",
+        s(&declaration),
+        "--store",
+        s(&missing),
+        "--config-home",
+        s(&dir.join("none")),
+    ]);
+    assert!(!missing.exists());
+    assert!(!dir.join("none").exists());
+}
+
+#[test]
+fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
+    let dir = scratch("unusable");
+    std::fs::write(dir.join("add.wat"), ADD).unwrap();
+    let (ok, _, said) = run(&[
+        "add",
+        s(&dir.join("add.wat")),
+        "--store",
+        s(&dir.join("store")),
+    ]);
+    assert!(ok, "{said}");
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::write(
+        dir.join("config/runtime-grants.json"),
+        r#"{"math": ["urn:cap:fs:read:/tmp", "urn:cap:env:HOME", "urn:cap:net:example.com", "urn:cap:clock:wall"]}"#,
+    )
+    .unwrap();
+    let declaration = dir.join("apps.ttl");
+    std::fs::write(
+        &declaration,
+        format!(
+            "{PREFIXES}{}",
+            app(
+                "math",
+                ADD,
+                " ; rt:ceiling \"urn:cap:fs:read:/tmp\", \"urn:cap:env:HOME\", \"urn:cap:net:example.com\", \"urn:cap:clock:wall\""
+            )
+        ),
+    )
+    .unwrap();
+    let (ok, out, said) = run(&[
+        "check",
+        s(&declaration),
+        "--store",
+        s(&dir.join("store")),
+        "--config-home",
+        s(&dir.join("config")),
+    ]);
+    assert!(ok, "{said}");
+    assert_plain(&out);
+    assert!(
+        out.contains("  Holds before any caller: urn:cap:clock:wall\n"),
+        "{out}"
+    );
+    let unusable = out
+        .lines()
+        .find(|l| l.starts_with("  Held but not usable on this host: "))
+        .unwrap_or_else(|| panic!("{out}"));
+    for scope in [
+        "urn:cap:fs:read:/tmp (this host has no jail root",
+        "urn:cap:env:HOME (",
+        "urn:cap:net:example.com (",
+    ] {
+        assert!(unusable.contains(scope), "{unusable}");
+    }
 }

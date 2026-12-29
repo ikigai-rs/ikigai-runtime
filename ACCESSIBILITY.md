@@ -11,7 +11,7 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-runtime/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-runtime/security/advisories/new) |
-| Last reviewed | 2026-11-12 |
+| Last reviewed | 2026-12-29 |
 
 ## What it emits that people read
 
@@ -47,6 +47,15 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
   and a declaration that was not applied with its reason, said once. A refused declaration is
   one sentence naming the node or term, for example `at <urn:x>: rt:artifact is missing`, and a
   signed bundle is refused saying that signed bundles are not supported yet.
+  Every value from the declaration or the grants file, and every error, is printed through one
+  function (`escape` in `crates/ikigai-runtime-serve/src/declaration.rs`): a control, a
+  direction or a zero-width character is written as `\u{…}`, so text from a file can neither
+  start a line of its own nor send the terminal an escape; and the reader refuses such
+  characters in names, scopes and functions. `check` says `cannot be served` in words, not by
+  color, and lists a scope this host cannot serve under `Held but not usable on this host`, with
+  the reason in words. `crates/ikigai-runtime-serve/tests/cli.rs`
+  (`text_from_the_files_cannot_forge_a_line_of_check`) runs a forged ceiling and a forged grant
+  through the binary.
   `crates/ikigai-runtime-serve/tests/cli.rs` asserts `check`'s and `list`'s whole output, and
   that every line of `check`, `list` and `serve` holds no control character but the newline.
 - **Argument errors** for a projected export (`crates/ikigai-runtime-wasmtime/src/component/values.rs`), naming the argument

@@ -60,8 +60,14 @@ pub fn digest_of(bytes: &[u8]) -> String {
 /// A fresh directory under the system's temporary directory.
 pub fn scratch(name: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "ikigai-runtime-serve-{name}-{}-{}",
+    // Short: a socket path holds at most 104 bytes on macOS, and its temporary directory is long.
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(not(unix))]
+    let base = std::env::temp_dir();
+    let name: String = name.chars().take(8).collect();
+    let dir = base.join(format!(
+        "iks-{name}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));

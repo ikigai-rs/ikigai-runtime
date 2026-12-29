@@ -24,6 +24,9 @@ use oxrdf::{NamedOrBlankNode, Term, Triple};
 /// The runtime's own namespace: the terms a declaration needs beyond core's `ik:`.
 pub const RT: &str = "https://ikigai-rs.dev/ns/runtime#";
 
+/// Core's namespace: an import's verb is written `ik:verb "Source"`, as core's plans write it.
+pub const IK: &str = "https://ikigai-rs.dev/ns#";
+
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
@@ -100,8 +103,19 @@ pub enum DeclError {
 }
 
 impl fmt::Display for DeclError {
+    /// Escaped whole: a node, a name or a scope from the file never prints a control, a
+    /// direction or a zero-width character.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        f.write_str(&escape(&self.unescaped()))
+    }
+}
+
+impl DeclError {
+    fn unescaped(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let f = &mut out;
+        let _ = match self {
             DeclError::TooLarge { what, limit } => write!(
                 f,
                 "the declaration is refused whole: it has more than {limit} {what}"
@@ -118,7 +132,8 @@ impl fmt::Display for DeclError {
                 "two apps are named \"{name}\"; each app needs its own name"
             ),
             DeclError::Arrangement(e) => write!(f, "the routes: {e}"),
-        }
+        };
+        out
     }
 }
 
@@ -132,10 +147,46 @@ fn malformed(node: &str, reason: impl Into<String>) -> DeclError {
 }
 
 fn short(iri: &str) -> String {
-    match iri.strip_prefix(RT) {
-        Some(local) => format!("rt:{local}"),
-        None => format!("<{iri}>"),
+    match (iri.strip_prefix(RT), iri.strip_prefix(IK)) {
+        (Some(local), _) => format!("rt:{local}"),
+        (_, Some(local)) => format!("ik:{local}"),
+        _ => format!("<{}>", escape(iri)),
     }
+}
+
+/// No control character (C0, DEL, C1) anywhere in `text`.
+pub fn plain_text(text: &str) -> bool {
+    !text.chars().any(char::is_control)
+}
+
+/// A scope, function or URN: no control character and no whitespace.
+pub fn plain_word(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// A character that changes the direction of text or takes no width: refused in a name, since
+/// it makes a printed name read as another.
+pub fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// **Every value and error printed** goes through here: a control character, a direction or a
+/// zero-width character is written as `\u{…}`, so text from a file can neither start a line of
+/// its own nor send the terminal an escape. A newline is the printer's, never the value's.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || invisible(c) {
+            out += &format!("\\u{{{:04x}}}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn subject_key(s: &NamedOrBlankNode) -> String {
@@ -180,6 +231,18 @@ impl Part {
             n => Err(malformed(
                 s,
                 format!("rt:{local} is stated {n} times; state it once"),
+            )),
+        }
+    }
+
+    fn optional_iri(&mut self, s: &str, iri: &str, said: &str) -> Result<Option<Term>, DeclError> {
+        let mut objects = self.take(s, iri);
+        match objects.len() {
+            0 => Ok(None),
+            1 => Ok(Some(objects.remove(0))),
+            n => Err(malformed(
+                s,
+                format!("{said} is stated {n} times; state it once"),
             )),
         }
     }
@@ -266,13 +329,32 @@ pub fn parse(turtle: &str) -> Result<Declaration, DeclError> {
         });
     }
 
+    for app in &apps {
+        if app.starts_with("_:") {
+            return Err(malformed(
+                app,
+                "an app is a blank node; name each app with an IRI, for example <urn:example:app:calc>",
+            ));
+        }
+    }
+    // The nodes an app's rt:import names, blank or IRI: theirs are the runtime's triples too.
+    let import_iri = format!("{RT}import");
+    let import_nodes: BTreeSet<String> = triples
+        .iter()
+        .filter(|t| t.predicate.as_str() == import_iri && apps.contains(&subject_key(&t.subject)))
+        .filter_map(|t| term_key(&t.object))
+        .collect();
+
     let mut part = Part {
         by_subject: BTreeMap::new(),
     };
     let mut arrangement = String::new();
     for t in &triples {
         let s = subject_key(&t.subject);
-        if apps.contains(&s) || matches!(t.subject, NamedOrBlankNode::BlankNode(_)) {
+        if apps.contains(&s)
+            || import_nodes.contains(&s)
+            || matches!(t.subject, NamedOrBlankNode::BlankNode(_))
+        {
             part.by_subject.entry(s).or_default().push((
                 t.predicate.as_str().to_string(),
                 t.object.clone(),
@@ -294,7 +376,7 @@ pub fn parse(turtle: &str) -> Result<Declaration, DeclError> {
     }
     // A blank node no app encloses.
     for (s, triples) in &part.by_subject {
-        if triples.iter().all(|(_, _, used)| !used) && !apps.contains(s) {
+        if triples.iter().any(|(_, _, used)| !used) && !apps.contains(s) {
             return Err(malformed(
                 s,
                 "a blank node no app encloses; every node of the routes is an IRI",
@@ -316,11 +398,17 @@ pub fn parse(turtle: &str) -> Result<Declaration, DeclError> {
 fn read_app(part: &mut Part, node: &str) -> Result<AppDeclaration, DeclError> {
     part.take(node, RDF_TYPE);
     let name = Part::string(node, "name", part.one(node, "name")?)?;
-    if name.is_empty() || name.contains(':') || ikigai_core::encode_name(&name) != name {
+    if name.is_empty()
+        || name.contains([':', '/'])
+        || !plain_text(&name)
+        || name.chars().any(|c| c == ' ' || invisible(c))
+        || ikigai_core::encode_name(&name) != name
+    {
         return Err(malformed(
             node,
             format!(
-                "rt:name \"{name}\" is not one name segment; an app answers under \
+                "rt:name \"{name}\" is not one name segment (no colon, slash, space, control, \
+                 direction or zero-width character); an app answers under \
                  urn:runtime:app:{{name}}:"
             ),
         ));
@@ -380,10 +468,13 @@ fn read_app(part: &mut Part, node: &str) -> Result<AppDeclaration, DeclError> {
     let mut ceiling = BTreeSet::new();
     for term in part.take(node, &format!("{RT}ceiling")) {
         let scope = Part::string(node, "ceiling", term)?;
-        if !scope.starts_with("urn:cap:") {
+        if !scope.starts_with("urn:cap:") || !plain_word(&scope) {
             return Err(malformed(
                 node,
-                format!("rt:ceiling \"{scope}\" is not a urn:cap: scope"),
+                format!(
+                    "rt:ceiling \"{}\" is not a urn:cap: scope with no space or control character",
+                    escape(&scope)
+                ),
             ));
         }
         ceiling.insert(scope);
@@ -391,7 +482,7 @@ fn read_app(part: &mut Part, node: &str) -> Result<AppDeclaration, DeclError> {
     let mut writes = BTreeSet::new();
     for term in part.take(node, &format!("{RT}write")) {
         let urn = Part::iri(node, "write", term)?;
-        if !urn.starts_with(&format!("urn:runtime:app:{name}:")) {
+        if !urn.starts_with(&format!("urn:runtime:app:{name}:")) || !plain_word(&urn) {
             return Err(malformed(
                 node,
                 format!(
@@ -407,23 +498,54 @@ fn read_app(part: &mut Part, node: &str) -> Result<AppDeclaration, DeclError> {
         let Some(key) = term_key(&term) else {
             return Err(malformed(node, format!("rt:import is not a node: {term}")));
         };
-        let function = Part::string(&key, "function", part.one(&key, "function")?)?;
-        let verb_iri = Part::iri(&key, "verb", part.one(&key, "verb")?)?;
-        let verb = match verb_iri.strip_prefix(RT) {
-            Some("Source") => Verb::Source,
-            Some("Sink") => Verb::Sink,
-            Some("Exists") => Verb::Exists,
-            Some("Delete") => Verb::Delete,
-            _ => {
+        // An import node may say what it is: `a rt:Import`, and nothing else.
+        for ty in part.take(&key, RDF_TYPE) {
+            if !matches!(&ty, Term::NamedNode(n) if n.as_str() == format!("{RT}Import")) {
                 return Err(malformed(
                     &key,
-                    format!(
-                        "rt:verb {} is not a verb; write rt:Source, rt:Sink, rt:Exists or \
-                         rt:Delete",
-                        short(&verb_iri)
-                    ),
+                    format!("an import is typed {ty}; an import is a rt:Import"),
+                ));
+            }
+        }
+        let function = Part::string(&key, "function", part.one(&key, "function")?)?;
+        if !plain_word(&function) {
+            return Err(malformed(
+                &key,
+                format!(
+                    "rt:function \"{}\" holds a space or a control character",
+                    escape(&function)
+                ),
+            ));
+        }
+        let verb_term = part.optional_iri(&key, &format!("{IK}verb"), "ik:verb")?;
+        let verb = match verb_term {
+            Some(Term::Literal(l))
+                if l.language().is_none() && l.datatype().as_str() == XSD_STRING =>
+            {
+                match l.value() {
+                    "Source" => Verb::Source,
+                    "Sink" => Verb::Sink,
+                    "Exists" => Verb::Exists,
+                    "Delete" => Verb::Delete,
+                    other => {
+                        return Err(malformed(
+                            &key,
+                            format!(
+                                "ik:verb \"{}\" is not a verb; write \"Source\", \"Sink\", \
+                                 \"Exists\" or \"Delete\"",
+                                escape(other)
+                            ),
+                        ))
+                    }
+                }
+            }
+            Some(other) => {
+                return Err(malformed(
+                    &key,
+                    format!("ik:verb is not a plain string such as \"Source\": {other}"),
                 ))
             }
+            None => return Err(malformed(&key, "ik:verb is missing")),
         };
         let target = Part::iri(&key, "target", part.one(&key, "target")?)?;
         part.no_more(&key)?;

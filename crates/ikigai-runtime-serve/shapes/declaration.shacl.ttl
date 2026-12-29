@@ -4,9 +4,12 @@
 #
 # The reader (`crates/ikigai-runtime-serve/src/declaration.rs`) refuses anything this shape
 # refuses, and more: a digest that is not `blake3:` and 64 lowercase hex, a write outside the
-# app's own `urn:runtime:app:{name}:`, an import bound twice, and any term not listed here.
+# app's own `urn:runtime:app:{name}:`, an import bound twice, and any term not listed here; and,
+# once each artifact is loaded, a write naming no export and a binding naming no import. An
+# import node may be blank or an IRI, and may say `a rt:Import`. An app node is an IRI.
 
 @prefix rt:   <https://ikigai-rs.dev/ns/runtime#> .
+@prefix ik:   <https://ikigai-rs.dev/ns#> .
 @prefix sh:   <http://www.w3.org/ns/shacl#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -17,10 +20,6 @@ rt:Import a rdfs:Class ;
     rdfs:comment "One import of the component, bound to a kernel request." .
 rt:EndpointWorld rdfs:comment "The `endpoint` world: no WASI authority, whatever the caller holds." .
 rt:AppWorld rdfs:comment "The `app` world: the WASI the app's grant unlocks, built per call." .
-rt:Source rdfs:comment "The Source verb." .
-rt:Sink rdfs:comment "The Sink verb." .
-rt:Exists rdfs:comment "The Exists verb." .
-rt:Delete rdfs:comment "The Delete verb." .
 
 rt:AppShape a sh:NodeShape ;
     sh:targetClass rt:App ;
@@ -31,7 +30,7 @@ rt:AppShape a sh:NodeShape ;
         sh:path rt:name ;
         sh:datatype xsd:string ;
         sh:minCount 1 ; sh:maxCount 1 ;
-        sh:pattern "^[^:/?#%]+$" ;
+        sh:pattern "^[^:/?#%\\s\\p{C}]+$" ;
         sh:description "The mount name: one name segment, `{app}` in urn:runtime:app:{app}:." ;
     ] ;
     sh:property [
@@ -71,24 +70,27 @@ rt:AppShape a sh:NodeShape ;
     sh:property [
         sh:path rt:ceiling ;
         sh:datatype xsd:string ;
-        sh:pattern "^urn:cap:" ;
+        sh:pattern "^urn:cap:[^\\s\\p{C}]+$" ;
         sh:description "A scope the app may hold at most. It grants nothing: the app holds the least of this ceiling, the config home's grant and the caller. No ceiling holds nothing." ;
     ] .
 
 rt:ImportShape a sh:NodeShape ;
     sh:targetClass rt:Import ;
     sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
     sh:property [
         sh:path rt:function ;
         sh:datatype xsd:string ;
         sh:minCount 1 ; sh:maxCount 1 ;
-        sh:pattern "^[^@]+/[^@]+\\.[^@.]+$" ;
+        sh:pattern "^[^@\\s\\p{C}]+/[^@\\s\\p{C}]+\\.[^@.\\s\\p{C}]+$" ;
         sh:description "`<namespace>:<package>/<interface>.<function>`, without a version." ;
     ] ;
     sh:property [
-        sh:path rt:verb ;
+        sh:path ik:verb ;
+        sh:datatype xsd:string ;
         sh:minCount 1 ; sh:maxCount 1 ;
-        sh:in ( rt:Source rt:Sink rt:Exists rt:Delete ) ;
+        sh:in ( "Source" "Sink" "Exists" "Delete" ) ;
+        sh:description "The verb, written as core's plans write it: ik:verb \"Source\"." ;
     ] ;
     sh:property [
         sh:path rt:target ;

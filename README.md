@@ -145,15 +145,26 @@ This runs the `comp-calc` fixture (`fixtures/comp-calc`, built for `wasm32-wasip
 `the_readme_example_runs_comp_calc_end_to_end` in `crates/ikigai-runtime-serve/tests/cli.rs` runs
 these steps through the binary (`cargo test -p ikigai-runtime-serve --features jail-fixtures`).
 
+Build the fixture, put it in a store, and write the config home's grant:
+
 ```sh
+rustup target add wasm32-wasip2
+cargo build --release --manifest-path fixtures/comp-calc/Cargo.toml --target wasm32-wasip2
+cp fixtures/comp-calc/target/wasm32-wasip2/release/comp_calc.wasm .
+cargo install --path crates/ikigai-runtime-serve
 DIGEST=$(ikigai-runtime add comp_calc.wasm --store store)
 mkdir -p config
-echo '{"calc": ["urn:cap:host:read:name"]}' > config/runtime-grants.json
+echo '{"calc": ["urn:cap:clock:wall"]}' > config/runtime-grants.json
 ```
+
+Save the declaration below as `apps.ttl`, and replace `${DIGEST}` in it by hand with the
+digest `add` printed (for example with `sed -i.bak "s/\${DIGEST}/$DIGEST/" apps.ttl`): the file is
+Turtle, and nothing expands a variable in it.
 
 <!-- serve-example: apps.ttl -->
 ```turtle
 @prefix rt: <https://ikigai-rs.dev/ns/runtime#> .
+@prefix ik: <https://ikigai-rs.dev/ns#> .
 
 <urn:example:app:calc> a rt:App ;
     rt:name "calc" ;
@@ -161,11 +172,11 @@ echo '{"calc": ["urn:cap:host:read:name"]}' > config/runtime-grants.json
     rt:world rt:EndpointWorld ;
     rt:import [
         rt:function "acme:calc/lookup.find" ;
-        rt:verb rt:Source ;
+        ik:verb "Source" ;
         rt:target <urn:geo:find>
     ] ;
     rt:write <urn:runtime:app:calc:calc:save> ;
-    rt:ceiling "urn:cap:host:read:name", "urn:cap:net:example.com" .
+    rt:ceiling "urn:cap:clock:wall", "urn:cap:net:example.com" .
 ```
 
 ```sh
@@ -173,9 +184,26 @@ ikigai-runtime check apps.ttl --store store --config-home config
 ikigai-runtime serve apps.ttl --store store --config-home config --socket runtime.sock
 ```
 
-`check` prints, among its lines, `Holds before any caller: urn:cap:host:read:name` and
+`check` prints, among its lines, `Holds before any caller: urn:cap:clock:wall` and
 `Asked for but not granted, so not held: urn:cap:net:example.com`. A client on the socket then
-asks `urn:runtime:app:calc:calc:add` with `a=2` and `b=40` and is answered `42`.
+asks `urn:runtime:app:calc:calc:add` with `a=2` and `b=40` (for example `ikigai --socket
+runtime.sock urn:runtime:app:calc:calc:add a=2 b=40`) and is answered `42`. The socket's kernel
+renders contracts, so `urn:kernel:catalog` and each app's contract can be read over it.
+
+**What this host cannot serve.** It has no jail root, no environment values and no network
+transport for an app. A file grant (`urn:cap:fs:…`) mounts, but every file call is refused
+("this host has no jail root"); an environment grant (`urn:cap:env:…`) reads as absent; a
+network grant (`urn:cap:net:…`) is not usable. `check` lists such a scope under `Held but not
+usable on this host`, never as held, and it never lists the artifact store's two scopes, which
+the runtime strips from every app.
+
+**Purity is per app.** `rt:pure true` says every export of the app is a pure function of its
+inputs; there is no per-export purity in this release. `check` says so for each app.
+
+**`check` runs nothing but proves everything `serve` would**: it loads each artifact, reads its
+imports and exports from its WIT, binds, projects and builds the routes over them. A
+declaration that `serve` would refuse is printed with `cannot be served` and the reason, and
+`check` exits 1. A missing artifact is told from a damaged one.
 
 ## Pooling allocator decision (R-D7)
 

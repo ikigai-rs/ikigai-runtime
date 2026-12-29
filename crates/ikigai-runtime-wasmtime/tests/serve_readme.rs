@@ -22,7 +22,7 @@ async fn the_readme_serve_example_runs_comp_calc() {
         .nth(1)
         .expect("the README's example");
     let turtle = &after[..after.find("```").unwrap()];
-    let grants = r#"{"calc": ["urn:cap:host:read:name"]}"#;
+    let grants = r#"{"calc": ["urn:cap:clock:wall"]}"#;
     assert!(readme.contains(&format!("echo '{grants}' > config/runtime-grants.json")));
 
     let dir = std::env::temp_dir().join(format!("ikigai-serve-readme-{}", std::process::id()));
@@ -36,9 +36,16 @@ async fn the_readme_serve_example_runs_comp_calc() {
 
     let text = DeclarationFile::bind(&path).unwrap().read().await.unwrap();
     let grants = ConfigGrants::parse(grants.as_bytes()).unwrap();
-    let checked = report::check(&parse(&text).unwrap(), &grants, &store);
+    let log: Log = Arc::new(|_: &str| {});
+    let host = Host::new(Arc::clone(&store), grants.clone(), log).unwrap();
+    let served = host.prepare(&text).await.map(|_| ()).map_err(|r| r.reason);
+    let checked = report::check(&parse(&text).unwrap(), &grants, &store, &served);
     assert!(
-        checked.contains("  Holds before any caller: urn:cap:host:read:name\n"),
+        checked.starts_with("The declaration is valid and can be served."),
+        "{checked}"
+    );
+    assert!(
+        checked.contains("  Holds before any caller: urn:cap:clock:wall\n"),
         "{checked}"
     );
     assert!(
@@ -46,8 +53,6 @@ async fn the_readme_serve_example_runs_comp_calc() {
         "{checked}"
     );
 
-    let log: Log = Arc::new(|_: &str| {});
-    let host = Host::new(store, grants, log).unwrap();
     host.load(&text).await.unwrap();
     let sum = host
         .kernel()

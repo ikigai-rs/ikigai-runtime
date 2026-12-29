@@ -23,6 +23,24 @@
   unchanged. The fix is `default-features = false` on ikigai-wire's postcard dependency.
   Upgrade: nothing to migrate; the library crates change only by `ComponentSpace::endpoints`
   becoming public.
+  Second round: an import's verb is written `ik:verb "Source"`, as core's plans write it (no
+  `rt:verb` and no runtime verb terms); an import may be an IRI node and say `a rt:Import`; an
+  app node must be an IRI and its name holds no `/`, space, control, direction or zero-width
+  character. A route that moved, went, or came to shadow an app's own name no longer serves an
+  answer cached before: routed answers hang from `urn:runtime:routes`, and a change of routes
+  cuts it and every app's answers. A write that names no export, and a binding that names no
+  import, are refused after the mount, listing the names there are
+  (`ComponentEngine::imported_functions` is new). Every printed value and error is escaped by
+  one function. `check` prepares the declaration as `serve` would, says `cannot be served` with
+  the reason and exits 1, tells a damaged artifact from a missing one, never prints the
+  artifact store's two scopes as held, and lists file, environment and network scopes as not
+  usable on this host. `check` and `list` create no folder; a key given twice in the grants file
+  is refused; an app added on reload with no grant gets the start note; a refusal for a missing
+  artifact is tried again on the next look. The socket's kernel has core's Meta renderer, so a
+  contract and `urn:kernel:catalog` can be read over it. `Threaded` and `address` are shared
+  from `artifact_store.rs`; a digest no app runs is forgotten by the engine.
+  The lock moves `wasm-bindgen` (and its macro, shared and backend crates) from 0.2.129 to
+  0.2.131, through `getrandom` under ikigai-core; it is linked only on a `wasm32` target.
 
 - **Serve artifacts by digest, and replace a running app without a restart** (R3c part 1,
   ledger #5315). New in `ikigai-runtime-wasmtime`: `ArtifactStore` and `ArtifactSpace` serve

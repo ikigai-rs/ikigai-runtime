@@ -6,15 +6,15 @@ use std::collections::BTreeSet;
 
 use ikigai_runtime_wasmtime::ArtifactStore;
 
-use crate::declaration::{verb_name, world_name, Declaration};
-use crate::grants::{holds, ConfigGrants};
+use crate::declaration::{escape, verb_name, world_name, Declaration};
+use crate::grants::{holds, unusable, ConfigGrants};
 use crate::host::start_notes;
 
 fn scopes(set: &BTreeSet<String>) -> String {
     if set.is_empty() {
         "nothing".to_string()
     } else {
-        set.iter().cloned().collect::<Vec<_>>().join(", ")
+        set.iter().map(|s| escape(s)).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -28,28 +28,55 @@ fn store_state(store: &ArtifactStore, digest: &ikigai_runtime::ArtifactDigest) -
             ),
             None => "held in the store, but damaged: add it again".to_string(),
         },
-        Err(_) => "not in the store: add it before serving".to_string(),
+        Err(ikigai_core::Error::NotFound(_)) => {
+            "not in the store: add it before serving".to_string()
+        }
+        Err(e) => format!(
+            "in the store but unreadable or damaged: {}; add it again",
+            escape(&crate::declaration::plain_error(&e))
+        ),
     }
 }
 
 /// `check`: what each app would hold, beside what it asks for and what it is granted. Runs
 /// nothing, compiles nothing.
-pub fn check(declaration: &Declaration, grants: &ConfigGrants, store: &ArtifactStore) -> String {
+///
+/// `served` is what preparing the declaration as `serve` would said: `Err` with the reason when
+/// it cannot be served (an artifact missing or damaged, a write or binding naming nothing, a
+/// route over an endpoint no app has).
+pub fn check(
+    declaration: &Declaration,
+    grants: &ConfigGrants,
+    store: &ArtifactStore,
+    served: &Result<(), String>,
+) -> String {
     let mut out = String::new();
     let count = declaration.apps.len();
-    out += &format!(
-        "The declaration is valid. It names {count} app{}.\n",
-        if count == 1 { "" } else { "s" }
-    );
+    let apps = format!("{count} app{}", if count == 1 { "" } else { "s" });
+    match served {
+        Ok(()) => out += &format!("The declaration is valid and can be served. It names {apps}.\n"),
+        Err(why) => {
+            out += &format!(
+                "The declaration is well formed but cannot be served. It names {apps}.\n\
+                 Why it cannot be served: {}\n",
+                escape(why)
+            )
+        }
+    }
     match &grants.source {
-        Some(path) => out += &format!("Grants were read from {}.\n", path.display()),
+        Some(path) => {
+            out += &format!(
+                "Grants were read from {}.\n",
+                escape(&path.display().to_string())
+            )
+        }
         None => out += "The config home has no grants file, so no app is granted anything.\n",
     }
     for app in declaration.apps.values() {
         let granted = grants.of(&app.name);
         let held = holds(granted, &app.ceiling);
         let held: BTreeSet<String> = held.scopes().cloned().unwrap_or_default();
-        out += &format!("\nApp {}\n", app.name);
+        out += &format!("\nApp {}\n", escape(&app.name));
         out += &format!(
             "  Artifact: {} ({})\n",
             app.artifact,
@@ -61,8 +88,10 @@ pub fn check(declaration: &Declaration, grants: &ConfigGrants, store: &ArtifactS
         }
         for (import, verb, target) in &app.imports {
             out += &format!(
-                "  Import bound: {import} to {} {target}\n",
-                verb_name(*verb)
+                "  Import bound: {} to {} {}\n",
+                escape(import),
+                verb_name(*verb),
+                escape(target)
             );
         }
         out += &format!("  Writes: {}\n", scopes(&app.writes));
@@ -72,7 +101,12 @@ pub fn check(declaration: &Declaration, grants: &ConfigGrants, store: &ArtifactS
             Some(granted) => out += &format!("  Config home grants: {}\n", scopes(granted)),
             None => out += "  Config home grants: no grant, so it runs with none\n",
         }
-        out += &format!("  Holds before any caller: {}\n", scopes(&held));
+        let usable: BTreeSet<String> = held
+            .iter()
+            .filter(|s| unusable(s).is_none())
+            .cloned()
+            .collect();
+        out += &format!("  Holds before any caller: {}\n", scopes(&usable));
         let refused: BTreeSet<String> = app
             .ceiling
             .iter()
@@ -98,7 +132,18 @@ pub fn check(declaration: &Declaration, grants: &ConfigGrants, store: &ArtifactS
                 );
             }
         }
+        let unserved: Vec<String> = held
+            .iter()
+            .filter_map(|s| unusable(s).map(|why| format!("{} ({why})", escape(s))))
+            .collect();
+        if !unserved.is_empty() {
+            out += &format!(
+                "  Held but not usable on this host: {}\n",
+                unserved.join("; ")
+            );
+        }
         out += "  Each call holds at most this, narrowed again by the caller.\n";
+        out += "  Purity is declared per app: rt:pure covers every export of the app.\n";
     }
     match &declaration.arrangement {
         Some(_) => {
@@ -110,7 +155,7 @@ pub fn check(declaration: &Declaration, grants: &ConfigGrants, store: &ArtifactS
     if !notes.is_empty() {
         out += "\n";
         for note in notes {
-            out += &format!("{}\n", capitalize(&note));
+            out += &format!("{}\n", escape(&capitalize(&note)));
         }
     }
     out
@@ -125,7 +170,7 @@ pub fn list(declaration: &Declaration, store: &ArtifactStore) -> String {
     for app in declaration.apps.values() {
         out += &format!(
             "{}: {}, world {}, {}.\n",
-            app.name,
+            escape(&app.name),
             app.artifact,
             match app.world {
                 ikigai_runtime_wasmtime::component::World::Endpoint => "endpoint",
