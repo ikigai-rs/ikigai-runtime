@@ -50,6 +50,8 @@
   `describe()` of one that exports `ikigai:runtime/endpoint-api`, with no authority and under the
   fuel limit; every artifact is looked for in the store before any app is mounted, so a missing
   one does not run another app's `describe()` on every look. Purity stays per app.
+  An empty declaration file is never applied, however long it stays empty: a save in place empties
+  the file first, and one held there past two looks stopped every app. A comment in it runs none.
   The lock moves `wasm-bindgen` (and its macro, shared and backend crates) from 0.2.129 to
   0.2.131, through `getrandom` under ikigai-core; it is linked only on a `wasm32` target.
 

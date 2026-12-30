@@ -131,8 +131,9 @@ grant, each get one line at start; an app with no grant runs with none.
 
 **Reload.** The file is read through the kernel (`urn:file:{name}`, served by ikigai-fs from its
 directory) and looked at every `--poll-ms` (500 by default), so a file an editor replaces by a
-rename is read anew. A changed file is applied once two looks in a row read the same bytes, so a file read partway
-through its write is not. It is validated whole (parsed, every changed app loaded,
+rename is read anew. A changed file is applied once two looks in a row read the same bytes, so a
+file read partway through its write is not. An empty file is never applied: many saves empty the
+file first. To run no apps, put a comment in it. A changed file is validated whole (parsed, every changed app loaded,
 compiled, bound and projected, the routes built), then applied, and the answers of every app that
 changed or left are cut. A file that does not validate leaves the running apps as they are and
 the reason is logged once.

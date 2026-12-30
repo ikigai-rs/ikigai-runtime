@@ -453,3 +453,39 @@ async fn a_half_written_file_that_parses_is_not_applied() {
     assert!(watch.poll(&host).await.is_none());
     assert_eq!(host.running().len(), 1, "math kept running");
 }
+
+#[tokio::test]
+async fn an_empty_file_is_never_applied_however_long_it_stays_empty() {
+    let dir = scratch("empty");
+    let store = store_with(&dir, &[ADD, MUL]);
+    let (log, lines) = kept_log();
+    let host = Host::new(store, ConfigGrants::default(), log).unwrap();
+    let path = dir.join("apps.ttl");
+    let good = format!("{PREFIXES}{}", app("math", ADD, ""));
+    std::fs::write(&path, &good).unwrap();
+    host.load(&good).await.unwrap();
+    let mut watch = Watch::new(DeclarationFile::bind(&path).unwrap(), &good);
+    // A save that emptied the file and is slow to write it.
+    for held in ["", " \n"] {
+        std::fs::write(&path, held).unwrap();
+        for _ in 0..5 {
+            assert!(watch.poll(&host).await.is_none());
+        }
+        assert_eq!(host.running().len(), 1, "math kept running");
+    }
+    let said = lines.lock().unwrap().clone();
+    assert_eq!(said.len(), 1, "said once: {said:?}");
+    assert!(
+        said[0].contains("is empty, so it is not applied, and the running apps are as they were"),
+        "{said:?}"
+    );
+    // The write arrives, and is applied as any change is.
+    std::fs::write(&path, format!("{PREFIXES}{}", app("math", MUL, ""))).unwrap();
+    assert!(watch.poll(&host).await.is_none());
+    assert_eq!(watch.poll(&host).await.expect("applied").len(), 1);
+    // A file that says it names no apps stops them.
+    std::fs::write(&path, "# no apps for now\n").unwrap();
+    assert!(watch.poll(&host).await.is_none());
+    assert!(watch.poll(&host).await.is_some());
+    assert!(host.running().is_empty());
+}

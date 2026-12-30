@@ -649,7 +649,8 @@ impl Watch {
     }
 
     /// Look once. Returns what changed when a new declaration was applied. A change is applied
-    /// on the second look that reads the same bytes, so a half-written file never is.
+    /// on the second look that reads the same bytes, so a half-written file is not, and an empty
+    /// file never is.
     pub async fn poll(&mut self, host: &Host) -> Option<Vec<String>> {
         let text = match self.file.read().await {
             Ok(text) => text,
@@ -668,6 +669,20 @@ impl Watch {
         // apps), so a change is applied only once it reads the same twice.
         if self.pending != Some(hash) {
             self.pending = Some(hash);
+            return None;
+        }
+        // An empty file is a save that has not written yet, however long it takes: a save in
+        // place empties the file first, and a busy disk can hold it there past two looks. It
+        // would parse as a declaration with no apps and stop every one, so it is never applied.
+        if text.trim().is_empty() {
+            self.say_once(
+                host,
+                format!(
+                    "{} is empty, so it is not applied, and the running apps are as they were. To \
+                     run no apps, put a comment in it",
+                    self.file.path().display()
+                ),
+            );
             return None;
         }
         self.pending = None;

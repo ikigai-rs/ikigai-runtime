@@ -274,6 +274,12 @@ fn serve_answers_on_its_socket_and_applies_a_changed_file() {
     assert!(line.contains("app math: now runs"), "{line}");
     assert_eq!(serving.issue(add_request("math", "math")), b"80");
 
+    // A save that empties the file and is slow to write it, past several looks.
+    std::fs::write(&declaration, "").unwrap();
+    let line = serving.wait_for(&format!("{} is empty", declaration.display()));
+    assert!(line.contains("the running apps are as they were"), "{line}");
+    assert_eq!(serving.issue(add_request("math", "math")), b"80");
+
     std::fs::write(&declaration, "not turtle at all").unwrap();
     let line = serving.wait_for(&format!("{} was not applied", declaration.display()));
     assert!(line.contains("the running apps are as they were"), "{line}");
