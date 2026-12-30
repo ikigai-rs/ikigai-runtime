@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures::join;
 use ikigai_core::{
     encode_name, Bindings, Capability, Description, Endpoint, Error, Invocation, ReprType,
-    Representation, Request, Resolution, Resolved, Result, Scope, Space, SpaceEntry,
+    Representation, Request, Resolution, Resolved, Result, Scope, Space, SpaceEntry, Verb,
 };
 use ikigai_runtime::{Deadline, Limits};
 use wasmtime::component::types::Type;
@@ -173,6 +173,31 @@ fn note(inv: &Invocation<'_>, ran: &Ran) {
     }
 }
 
+/// Refuse a verb this endpoint does not declare, before any guest code runs. A guest function is
+/// never told which verb asked for it, so without this a read would run a declared write (and its
+/// answer could be cached). `Exists` is asked of a reader: it runs what `Source` runs.
+fn declared(inv: &Invocation<'_>, description: &Description) -> Result<()> {
+    let asked = inv.request.verb;
+    let runs = if asked == Verb::Exists {
+        Verb::Source
+    } else {
+        asked
+    };
+    let answers = |verb: Verb| description.action_specs().iter().any(|a| a.verb == verb);
+    if answers(asked) || answers(runs) {
+        return Ok(());
+    }
+    Err(Error::Unsupported {
+        verb: Some(asked),
+        detail: format!("{} does not answer {asked:?}", inv.request.target.as_str()),
+    })
+}
+
+/// Whether an answer to this verb may be cached at all: a write's never is.
+fn is_read(inv: &Invocation<'_>) -> bool {
+    matches!(inv.request.verb, Verb::Source | Verb::Exists)
+}
+
 /// A projected export (R-D4).
 struct ExportEndpoint {
     app: Arc<MountedApp>,
@@ -182,6 +207,7 @@ struct ExportEndpoint {
 #[async_trait]
 impl Endpoint for ExportEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        declared(inv, &self.func.description)?;
         let mut params = Vec::with_capacity(self.func.params.len());
         for (name, ty) in &self.func.params {
             if inv.request.args.contains_key(name) {
@@ -197,7 +223,7 @@ impl Endpoint for ExportEndpoint {
         let session =
             self.app
                 .session(inv.capability, inv.request, caller_limits(inv), resolver)?;
-        let cacheable = self.app.cacheable(&session);
+        let cacheable = is_read(inv) && self.app.cacheable(&session);
         // The session (and with it the bridge's last sender) moves into the call and is dropped
         // when the call ends, which ends the loop serving the guest's kernel requests.
         let (ran, ()) = join!(
@@ -235,6 +261,7 @@ struct ApiEndpoint {
 #[async_trait]
 impl Endpoint for ApiEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        declared(inv, &self.description)?;
         let mut args = Vec::with_capacity(inv.request.args.len());
         for name in inv.request.args.keys() {
             args.push(kernel::Arg {
@@ -250,7 +277,7 @@ impl Endpoint for ApiEndpoint {
         let session =
             self.app
                 .session(inv.capability, inv.request, caller_limits(inv), resolver)?;
-        let cacheable = self.app.cacheable(&session);
+        let cacheable = is_read(inv) && self.app.cacheable(&session);
         let (ran, ()) = join!(
             self.app.call_api(request, session),
             serve(requests, |request, capability| issue_under(

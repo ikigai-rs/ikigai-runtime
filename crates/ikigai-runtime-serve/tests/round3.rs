@@ -215,7 +215,7 @@ fn a_damaged_artifact_is_said_once_to_be_added_again() {
 fn math(verb: Verb, app: &str) -> Request {
     Request::new(
         verb,
-        Iri::parse(&format!("urn:runtime:app:{app}:math:add")).unwrap(),
+        Iri::parse(format!("urn:runtime:app:{app}:math:add")).unwrap(),
     )
     .with_arg("a", ikigai_core::ArgRef::Inline(b"8".to_vec()))
     .with_arg("b", ikigai_core::ArgRef::Inline(b"10".to_vec()))
@@ -264,7 +264,7 @@ const PUT: &str = r#"(component
 )"#;
 
 #[tokio::test]
-async fn a_declared_write_answers_a_sink() {
+async fn a_declared_write_answers_a_sink_and_refuses_a_read() {
     let (host, dir) = host_over(&[PUT]);
     host.load(&format!(
         "{PREFIXES}{}",
@@ -276,14 +276,53 @@ async fn a_declared_write_answers_a_sink() {
         Request::new(verb, Iri::parse("urn:runtime:app:m:box:put").unwrap())
             .with_arg("content", ikigai_core::ArgRef::Inline(b"41".to_vec()))
     };
+    // A read never runs a write: the guest is not told the verb, so the mount refuses it.
+    for verb in [Verb::Source, Verb::Exists, Verb::Delete] {
+        let said = host
+            .kernel()
+            .issue(put(verb), &Capability::root())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.contains("urn:runtime:app:m:box:put"),
+            "{verb:?}: {said}"
+        );
+        assert!(said.contains("does not answer"), "{verb:?}: {said}");
+    }
     let sunk = host
         .kernel()
         .issue(put(Verb::Sink), &Capability::root())
         .await
         .unwrap();
     assert_eq!(sunk.bytes, b"42");
-    // Not yet asserted: a Source on the declared write is answered (42) and the Sink's answer
-    // is marked cacheable, where the item expects a refusal. Reported in the PR as Partial.
+    assert_ne!(sunk.expiry, ikigai_core::Expiry::Never, "a write's answer");
+    remove(&dir);
+}
+
+#[tokio::test]
+async fn an_export_that_is_not_a_write_refuses_a_sink() {
+    let (host, dir) = host_over(&[ADD]);
+    host.load(&format!("{PREFIXES}{}", app("m", ADD, "")))
+        .await
+        .unwrap();
+    for verb in [Verb::Sink, Verb::Delete] {
+        let said = host
+            .kernel()
+            .issue(math(verb, "m"), &Capability::root())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("does not answer"), "{verb:?}: {said}");
+    }
+    for verb in [Verb::Source, Verb::Exists] {
+        let answer = host
+            .kernel()
+            .issue(math(verb, "m"), &Capability::root())
+            .await
+            .unwrap();
+        assert_eq!(answer.bytes, b"18", "{verb:?}");
+    }
     remove(&dir);
 }
 

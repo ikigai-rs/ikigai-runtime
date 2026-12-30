@@ -176,8 +176,8 @@ pub fn invisible(c: char) -> bool {
 
 /// **Every value and error printed** goes through here: a control character, a direction or a
 /// zero-width character, a line or paragraph separator (U+2028, U+2029) or an interlinear
-/// annotation mark (U+FFF9 to U+FFFB) is written as `\u{…}`, so text from a file can neither start a line of
-/// its own nor send the terminal an escape. A newline is the printer's, never the value's.
+/// annotation mark (U+FFF9 to U+FFFB) is written as `\u{…}`, so text from a file can neither
+/// start a line of its own nor send the terminal an escape. A newline is the printer's, never the value's.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

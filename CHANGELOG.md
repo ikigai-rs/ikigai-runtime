@@ -5,7 +5,8 @@
 - **Run apps from a Turtle declaration, reloaded live** (R3c part 2, ledger #5316). New crate
   `ikigai-runtime-serve` with the `ikigai-runtime` binary: `serve <declaration>` mounts every app
   the file names and serves the kernel on a local socket (ikigai-ipc, owner-only; no network
-  door), `check` validates the file and prints what each app would hold, serving nothing (it compiles and runs an endpoint-api component's `describe()`), `list`
+  door), `check` validates the file and prints what each app would hold, serving nothing (it
+  compiles, and runs an endpoint-api component's `describe()`), `list`
   prints one line per app, and `add` puts a component in the artifact store and prints its
   digest. The declaration's own terms (`rt:App`, `rt:artifact`, `rt:world`, `rt:import`,
   `rt:write`, `rt:pure`, `rt:ceiling`) are proposed with a SHACL shape in
@@ -52,6 +53,12 @@
   The lock moves `wasm-bindgen` (and its macro, shared and backend crates) from 0.2.129 to
   0.2.131, through `getrandom` under ikigai-core; it is linked only on a `wasm32` target.
 
+- **Fixed: a read could run a write** (ledger #5316). A mounted component answered every verb: a
+  `Source` on an export the host declares as a write (`AppConfig::sink`, or `rt:write` in a
+  declaration) ran the write, and in the endpoint world the answer was cached. The published
+  0.5.0 has this. An endpoint now refuses a verb it does not declare before any guest code runs
+  (`Unsupported`), `Exists` runs what `Source` runs, and a write's answer is never cacheable. The
+  endpoints an `endpoint-api` component describes follow the same rule.
 - **Serve artifacts by digest, and replace a running app without a restart** (R3c part 1,
   ledger #5315). New in `ikigai-runtime-wasmtime`: `ArtifactStore` and `ArtifactSpace` serve
   `urn:runtime:artifact:{digest}` and `urn:runtime:artifact` from a directory in the host's state

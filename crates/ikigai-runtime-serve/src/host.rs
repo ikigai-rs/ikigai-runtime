@@ -3,7 +3,8 @@
 //! A changed declaration is validated WHOLE before anything moves: it is parsed, every app that
 //! changed is loaded from the store, checked, compiled, bound and projected, every endpoint is
 //! registered, and core builds the routes over them. Only then is the kernel's root swapped, the
-//! answers of every app that changed or left are cut, every name a new mount answers is cut, and the kernel told its bindings changed.
+//! answers of every app that changed or left are cut, every name a new mount answers is cut, and
+//! the kernel is told its bindings changed.
 //! A declaration that fails any step leaves every running app as it was.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
