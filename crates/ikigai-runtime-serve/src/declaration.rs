@@ -171,16 +171,17 @@ pub fn invisible(c: char) -> bool {
         '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
         | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
         | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{E0000}'..='\u{E0FFF}')
+        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
 /// **Every value and error printed** goes through here: a control character, a direction or a
-/// zero-width character is written as `\u{…}`, so text from a file can neither start a line of
+/// zero-width character, a line or paragraph separator (U+2028, U+2029) or an interlinear
+/// annotation mark (U+FFF9 to U+FFFB) is written as `\u{…}`, so text from a file can neither start a line of
 /// its own nor send the terminal an escape. A newline is the printer's, never the value's.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() || invisible(c) {
+        if c.is_control() || invisible(c) || matches!(c, '\u{2028}' | '\u{2029}') {
             out += &format!("\\u{{{:04x}}}", c as u32);
         } else {
             out.push(c);
@@ -400,8 +401,8 @@ fn read_app(part: &mut Part, node: &str) -> Result<AppDeclaration, DeclError> {
     let name = Part::string(node, "name", part.one(node, "name")?)?;
     if name.is_empty()
         || name.contains([':', '/'])
-        || !plain_text(&name)
-        || name.chars().any(|c| c == ' ' || invisible(c))
+        || !plain_word(&name)
+        || name.chars().any(invisible)
         || ikigai_core::encode_name(&name) != name
     {
         return Err(malformed(

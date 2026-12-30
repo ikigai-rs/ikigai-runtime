@@ -31,10 +31,14 @@ fn store_state(store: &ArtifactStore, digest: &ikigai_runtime::ArtifactDigest) -
         Err(ikigai_core::Error::NotFound(_)) => {
             "not in the store: add it before serving".to_string()
         }
-        Err(e) => format!(
-            "in the store but unreadable or damaged: {}; add it again",
-            escape(&crate::declaration::plain_error(&e))
-        ),
+        Err(e) => {
+            let why = escape(&crate::declaration::plain_error(&e));
+            if why.contains("add it again") {
+                format!("in the store but unreadable or damaged: {why}")
+            } else {
+                format!("in the store but unreadable or damaged: {why}; add it again")
+            }
+        }
     }
 }
 
@@ -109,10 +113,25 @@ pub fn check(
             .cloned()
             .collect();
         out += &format!("  Holds before any caller: {}\n", scopes(&usable));
+        // The artifact store's scopes are never held, whatever is granted or asked for: said once,
+        // and left out of the two lines below, which would each be false about them.
+        let stripped: BTreeSet<String> = app
+            .ceiling
+            .iter()
+            .chain(granted.into_iter().flatten())
+            .filter(|s| artifact_scope(s))
+            .cloned()
+            .collect();
+        if !stripped.is_empty() {
+            out += &format!(
+                "  Stripped by the runtime from every app, so not held: {}\n",
+                scopes(&stripped)
+            );
+        }
         let refused: BTreeSet<String> = app
             .ceiling
             .iter()
-            .filter(|s| !held.contains(*s))
+            .filter(|s| !held.contains(*s) && !artifact_scope(s))
             .cloned()
             .collect();
         if !refused.is_empty() {
@@ -124,7 +143,7 @@ pub fn check(
         if let Some(granted) = granted {
             let unasked: BTreeSet<String> = granted
                 .iter()
-                .filter(|s| !held.contains(*s))
+                .filter(|s| !held.contains(*s) && !artifact_scope(s))
                 .cloned()
                 .collect();
             if !unasked.is_empty() {
@@ -182,6 +201,11 @@ pub fn list(declaration: &Declaration, store: &ArtifactStore) -> String {
         );
     }
     out
+}
+
+fn artifact_scope(scope: &str) -> bool {
+    scope == ikigai_runtime_wasmtime::ARTIFACT_READ
+        || scope == ikigai_runtime_wasmtime::ARTIFACT_WRITE
 }
 
 fn capitalize(line: &str) -> String {

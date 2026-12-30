@@ -137,3 +137,77 @@ async fn a_digest_that_adds_the_export_answers_where_a_missing_name_was_cached()
     assert_eq!(where_(&host).await, b"9");
     remove(&dir);
 }
+
+fn check_of(turtle: &str, grants: &str, store: &ikigai_runtime_wasmtime::ArtifactStore) -> String {
+    let declaration = ikigai_runtime_serve::parse(turtle).unwrap();
+    let grants = ConfigGrants::parse(grants.as_bytes()).unwrap();
+    ikigai_runtime_serve::report::check(&declaration, &grants, store, &Ok(()))
+}
+
+#[test]
+fn escape_writes_line_separators_and_annotation_marks_as_codes() {
+    use ikigai_runtime_serve::declaration::escape;
+    assert_eq!(escape("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c");
+    assert_eq!(
+        escape("\u{FFF9}x\u{FFFA}y\u{FFFB}"),
+        "\\u{fff9}x\\u{fffa}y\\u{fffb}"
+    );
+}
+
+#[test]
+fn an_app_name_with_a_line_separator_or_a_no_break_space_is_refused() {
+    for name in ["a\u{2028}b", "a\u{00A0}b", "a\u{FFF9}b"] {
+        let turtle = format!(
+            "{PREFIXES}<urn:example:app:x> a rt:App ; rt:name \"{name}\" ; rt:artifact \"{}\" .\n",
+            digest_of(ADD.as_bytes())
+        );
+        let said = ikigai_runtime_serve::parse(&turtle)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("is not one name segment"), "{name:?}: {said}");
+    }
+}
+
+#[test]
+fn an_artifact_scope_granted_and_asked_for_is_said_once_to_be_stripped() {
+    let dir = scratch("strip");
+    let store = store_with(&dir, &[ADD]);
+    let read = ikigai_runtime_wasmtime::ARTIFACT_READ;
+    let out = check_of(
+        &format!(
+            "{PREFIXES}{}",
+            app("m", ADD, &format!(" ; rt:ceiling \"{read}\""))
+        ),
+        &format!(r#"{{"m": ["{read}"]}}"#),
+        &store,
+    );
+    assert!(
+        out.contains(&format!(
+            "  Stripped by the runtime from every app, so not held: {read}\n"
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("Asked for but not granted"), "{out}");
+    assert!(!out.contains("Granted but not asked for"), "{out}");
+    remove(&dir);
+}
+
+#[test]
+fn a_damaged_artifact_is_said_once_to_be_added_again() {
+    let dir = scratch("damaged");
+    let store = store_with(&dir, &[ADD]);
+    let digest = digest_of(ADD.as_bytes());
+    std::fs::write(
+        dir.join("store").join(digest.replace(':', "-")),
+        MUL.as_bytes(),
+    )
+    .unwrap();
+    let out = check_of(&format!("{PREFIXES}{}", app("m", ADD, "")), "{}", &store);
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("  Artifact: "))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(line.contains("damaged"), "{line}");
+    assert_eq!(line.matches("add it again").count(), 1, "{line}");
+    remove(&dir);
+}
