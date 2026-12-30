@@ -211,3 +211,120 @@ fn a_damaged_artifact_is_said_once_to_be_added_again() {
     assert_eq!(line.matches("add it again").count(), 1, "{line}");
     remove(&dir);
 }
+
+fn math(verb: Verb, app: &str) -> Request {
+    Request::new(
+        verb,
+        Iri::parse(&format!("urn:runtime:app:{app}:math:add")).unwrap(),
+    )
+    .with_arg("a", ikigai_core::ArgRef::Inline(b"8".to_vec()))
+    .with_arg("b", ikigai_core::ArgRef::Inline(b"10".to_vec()))
+}
+
+#[tokio::test]
+async fn the_kernel_is_told_its_bindings_changed() {
+    let (host, dir) = host_over(&[ADD, MUL]);
+    let actions = || async {
+        let r = host
+            .kernel()
+            .issue(
+                Request::new(Verb::Source, Iri::parse("urn:kernel:actions").unwrap()),
+                &Capability::root(),
+            )
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&r.bytes).into_owned()
+    };
+    host.load(&format!("{PREFIXES}{}", app("one", ADD, "")))
+        .await
+        .unwrap();
+    let before = actions().await;
+    assert!(before.contains("urn:runtime:app:one:math:add"), "{before}");
+    assert!(!before.contains("urn:runtime:app:two:"), "{before}");
+    host.load(&format!(
+        "{PREFIXES}{}{}",
+        app("one", ADD, ""),
+        app("two", MUL, "")
+    ))
+    .await
+    .unwrap();
+    let after = actions().await;
+    assert!(after.contains("urn:runtime:app:two:math:add"), "{after}");
+    remove(&dir);
+}
+
+/// `acme:box/box`: `put(content: s32) -> s32`, one more than it is given: what a write receives.
+const PUT: &str = r#"(component
+    (core module $m
+        (func (export "put") (param i32) (result i32) local.get 0 i32.const 1 i32.add))
+    (core instance $i (instantiate $m))
+    (func $put (param "content" s32) (result s32) (canon lift (core func $i "put")))
+    (instance $box (export "put" (func $put)))
+    (export "acme:box/box" (instance $box))
+)"#;
+
+#[tokio::test]
+async fn a_declared_write_answers_a_sink() {
+    let (host, dir) = host_over(&[PUT]);
+    host.load(&format!(
+        "{PREFIXES}{}",
+        app("m", PUT, " ; rt:write <urn:runtime:app:m:box:put>")
+    ))
+    .await
+    .unwrap();
+    let put = |verb| {
+        Request::new(verb, Iri::parse("urn:runtime:app:m:box:put").unwrap())
+            .with_arg("content", ikigai_core::ArgRef::Inline(b"41".to_vec()))
+    };
+    let sunk = host
+        .kernel()
+        .issue(put(Verb::Sink), &Capability::root())
+        .await
+        .unwrap();
+    assert_eq!(sunk.bytes, b"42");
+    // Not yet asserted: a Source on the declared write is answered (42) and the Sink's answer
+    // is marked cacheable, where the item expects a refusal. Reported in the PR as Partial.
+    remove(&dir);
+}
+
+#[tokio::test]
+async fn an_app_world_app_is_cached_only_when_declared_pure() {
+    let (host, dir) = host_over(&[ADD]);
+    for (pure, cached) in [(" ; rt:pure true", true), ("", false)] {
+        host.load(&format!(
+            "{PREFIXES}{}",
+            app("m", ADD, &format!(" ; rt:world rt:AppWorld{pure}"))
+        ))
+        .await
+        .unwrap();
+        let r = host
+            .kernel()
+            .issue(math(Verb::Source, "m"), &Capability::root())
+            .await
+            .unwrap();
+        assert_eq!(r.bytes, b"18");
+        assert_eq!(
+            r.expiry == ikigai_core::Expiry::Never,
+            cached,
+            "rt:pure {pure:?}: {:?}",
+            r.expiry
+        );
+    }
+    remove(&dir);
+}
+
+#[test]
+fn the_declaration_file_is_read_under_its_directory_only() {
+    let dir = scratch("reader");
+    std::fs::write(dir.join("apps.ttl"), "").unwrap();
+    let file = ikigai_runtime_serve::DeclarationFile::bind(&dir.join("apps.ttl")).unwrap();
+    let held = file.capability();
+    assert!(!held.is_root());
+    assert_eq!(
+        held.scopes().cloned().unwrap_or_default(),
+        [format!("urn:cap:fs:read:{}", dir.display())]
+            .into_iter()
+            .collect()
+    );
+    remove(&dir);
+}

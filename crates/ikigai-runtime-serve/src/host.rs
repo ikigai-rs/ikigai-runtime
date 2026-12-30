@@ -589,6 +589,11 @@ impl DeclarationFile {
         })
     }
 
+    /// The capability the file is read under: its directory, read only, never root.
+    pub fn capability(&self) -> &Capability {
+        &self.capability
+    }
+
     /// The path it was bound from.
     pub fn path(&self) -> &Path {
         &self.path
