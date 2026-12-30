@@ -38,12 +38,14 @@ authority by being jailed, and fuel, epoch and memory budgets refuse as `OverBud
 | **`ikigai-runtime-wasmtime`** | both tiers on wasmtime: the core-module tier (three conventions, `JailTransport`), the component tier (`ComponentEngine`, `ComponentSpace`, the two worlds, projection, import binding, `wasi:http` through the kernel), a fresh `Store` per call, fuel · epoch · memory from `Limits` (or an epoch-only engine), and the R-D10 error mapping. |
 | **`ikigai-runtime-wit`** | the `ikigai:runtime@0.1.0` WIT package (the `kernel` import, the `endpoint-api` export, the `endpoint` and `app` worlds), with tests that it parses, holds those interfaces, and that the copies the host and guest bindings are generated from are identical to it. |
 | **`ikigai-runtime-guest`** | the Rust guest SDK: the core-module (J2) guest ABI on `ikigai-module-abi`, and wit-bindgen bindings for the `endpoint` world (synchronous p2). |
+| **`ikigai-runtime-serve`** | the `ikigai-runtime` binary: `serve`, `check`, `list` and `add`, running apps from a Turtle declaration with authority from the config home only, reloaded live. |
 | **`fixtures/`** | guest crates built in CI: the J2 guest, a WASI p1 command, an `endpoint`-world component, a stock component projected export by export, and R1's probe as a component. wasm32 only — excluded from the native workspace, built by `ikigai-runtime-wasmtime`'s build.rs behind the `jail-fixtures` feature. |
 
 ## Status
 
-R3a: the scaffold and the core-module tier. R3b: the component tier and the probe table. Bundles,
-signing and the shell (R3c), and the first apps (R4, R5) follow. Nothing here runs anyone else's
+R3a: the scaffold and the core-module tier. R3b: the component tier and the probe table. R3c so far:
+the artifact store, app replace and apps run from a declaration; bundles, signing and the shell,
+and the first apps (R4, R5) follow. Nothing here runs anyone else's
 code yet; the clamp, signing and a red-team round come first (R-D20).
 
 ## The artifact store and app replace (R3c, part 1)
@@ -89,6 +91,136 @@ Measured (release build, Intel i7-11800H, Linux; `cargo test --release -p ikigai
 cold and 60 µs with the compiled form in the disk cache. The compile runs on the async thread
 that asked for the replace: a cold replace of a 3.6 MB component paused the other calls that
 thread serves for 440 ms. The store checks no signature: it is for the host's own code.
+
+## Run apps from a declaration (R3c, part 2)
+
+`ikigai-runtime` (the crate `ikigai-runtime-serve`) runs one or more apps from a Turtle file, with
+no Rust to write. Editing the file changes the running host.
+
+```text
+ikigai-runtime serve <declaration> [--socket PATH] [--store DIR] [--config-home DIR] [--poll-ms N]
+ikigai-runtime check <declaration> [--store DIR] [--config-home DIR]
+ikigai-runtime list <declaration> [--store DIR]
+ikigai-runtime add <file> [--store DIR]
+```
+
+- **`serve`** mounts every declared app and serves the kernel on a **local socket** only
+  (ikigai-ipc; owner-only, `0600`). The default is `<runtime dir>/ikigai/runtime.sock`. There is
+  no network door.
+- **`check`** validates the declaration and prints, per app, what the declaration asks for, what
+  the config home grants and what the app would hold. It serves nothing, but it does compile each
+  component, and it runs the `describe()` of a component that exports
+  `ikigai:runtime/endpoint-api`, with no authority and under the fuel limit.
+- **`list`** prints one line per declared app: its digest, world and whether the store holds it.
+- **`add`** puts a component into the artifact store (by default `~/.ikigai/runtime-artifacts`)
+  and prints its digest.
+
+**The declaration** names, per app (`rt:App`): its name, the artifact by pinned digest
+(`rt:artifact`), the world (`rt:EndpointWorld` or `rt:AppWorld`), its import bindings
+(`rt:import`), which exports are writes (`rt:write`), whether it is pure (`rt:pure`) and its grant
+**ceiling** (`rt:ceiling`). Routes are core's own `ik:` arrangement in the same file, read by
+core's bounded reader and built over the endpoints the apps project. The terms and their SHACL
+shape are in [`crates/ikigai-runtime-serve/shapes/declaration.shacl.ttl`](crates/ikigai-runtime-serve/shapes/declaration.shacl.ttl).
+A signed bundle (`rt:bundle`) is refused: signed bundles are not supported yet.
+
+**Authority never comes from the declaration.** Grants live in the config home, in
+`<config home>/runtime-grants.json` (`{"app": ["urn:cap:…"]}`), read at start. What an app
+holds is the least of the config home's grant, the declaration's ceiling and the caller: the
+declaration can only narrow. An app with a grant but no declaration, and a declared app with no
+grant, each get one line at start; an app with no grant runs with none.
+
+**Reload.** The file is read through the kernel (`urn:file:{name}`, served by ikigai-fs from its
+directory) and looked at every `--poll-ms` (500 by default), so a file an editor replaces by a
+rename is read anew. A changed file is applied once two looks in a row read the same bytes, so a
+file read partway through its write is not. An empty file is never applied: many saves empty the
+file first. To run no apps, put a comment in it. A changed file is validated whole (parsed, every changed app loaded,
+compiled, bound and projected, the routes built), then applied, and the answers of every app that
+changed or left are cut. A file that does not validate leaves the running apps as they are and
+the reason is logged once.
+
+**Limits.** A declaration is at most 1 MiB, 65,536 triples and 256 apps; the routes are held to
+core's depth (48), node (65,536) and text bounds. Each is refused whole, never read partway.
+
+### Example
+
+This runs the `comp-calc` fixture (`fixtures/comp-calc`, built for `wasm32-wasip2`). CI's `jail-fixtures` job runs this file through the host
+(`crates/ikigai-runtime-wasmtime/tests/serve_readme.rs`), and
+`the_readme_example_runs_comp_calc_end_to_end` in `crates/ikigai-runtime-serve/tests/cli.rs` runs
+these steps through the binary (`cargo test -p ikigai-runtime-serve --features jail-fixtures`).
+
+Build the fixture, put it in a store, and write the config home's grant:
+
+```sh
+rustup target add wasm32-wasip2
+cargo build --release --manifest-path fixtures/comp-calc/Cargo.toml --target wasm32-wasip2
+cp fixtures/comp-calc/target/wasm32-wasip2/release/comp_calc.wasm .
+cargo install --locked --path crates/ikigai-runtime-serve
+DIGEST=$(ikigai-runtime add comp_calc.wasm --store store)
+mkdir -p config
+echo '{"calc": ["urn:cap:clock:wall"]}' > config/runtime-grants.json
+```
+
+Save the declaration below as `apps.ttl`, and replace `${DIGEST}` in it by hand with the
+digest `add` printed (for example with `sed -i.bak "s/\${DIGEST}/$DIGEST/" apps.ttl`): the file is
+Turtle, and nothing expands a variable in it.
+
+<!-- serve-example: apps.ttl -->
+```turtle
+@prefix rt: <https://ikigai-rs.dev/ns/runtime#> .
+@prefix ik: <https://ikigai-rs.dev/ns#> .
+
+<urn:example:app:calc> a rt:App ;
+    rt:name "calc" ;
+    rt:artifact "${DIGEST}" ;
+    rt:world rt:EndpointWorld ;
+    rt:import [
+        rt:function "acme:calc/lookup.find" ;
+        ik:verb "Source" ;
+        rt:target <urn:geo:find>
+    ] ;
+    rt:write <urn:runtime:app:calc:calc:save> ;
+    rt:ceiling "urn:cap:clock:wall", "urn:cap:net:example.com" .
+```
+
+```sh
+ikigai-runtime check apps.ttl --store store --config-home config
+ikigai-runtime serve apps.ttl --store store --config-home config --socket runtime.sock
+```
+
+`check` prints, among its lines, `Holds before any caller: nothing`, `Held but not usable on
+this host: urn:cap:clock:wall (the endpoint world has no WASI, …)` and `Asked for but not
+granted, so not held: urn:cap:net:example.com`: the endpoint world opens no clock, so the grant
+is held but gives the app nothing, and the example needs none to add. The import `find` is bound
+to `urn:geo:find`, which nothing on this host answers, so `locate` fails until something answers
+that name; `add` needs no import. A client on the socket then asks `urn:runtime:app:calc:calc:add`
+with `a=2` and `b=40`, for example with
+`ikigai --connect ./runtime.sock -c 'source urn:runtime:app:calc:calc:add a=2 b=40'`, and is
+answered `42`. The socket's kernel renders contracts, so `urn:kernel:catalog` and each app's
+contract can be read over it.
+
+**What this host cannot serve.** It has no jail root, no environment values for an app, and no
+HTTP module. A file grant (`urn:cap:fs:…`) mounts, but every file call is refused ("this host
+has no jail root"); an environment grant (`urn:cap:env:…`) reads as absent. In the endpoint
+world, which has no WASI, a network grant opens nothing, and a clock grant
+(`urn:cap:clock:wall`) or a random grant (`urn:cap:random:secure`) opens nothing either: the
+clock reads 0 and the random bytes repeat. In the app world (`rt:AppWorld`) a network grant for
+an IP address (`urn:cap:net:10.0.0.5:443`) opens a socket and is usable, but a grant for a host
+name (`urn:cap:net:example.com`) is not: the runtime sends HTTP to the kernel as `urn:http:*`,
+this host mounts no HTTP module, and every call answers "no endpoint resolved for
+urn:http:get". `check` lists each such scope under `Held but not usable on this host`, with its
+reason, never as held, and it never lists the artifact store's two scopes, which the runtime
+strips from every app.
+
+**Purity is per app.** `rt:pure true` says every export of the app is a pure function of its
+inputs; there is no per-export purity in this release. `check` says so for each app.
+
+**`check` serves nothing but proves everything `serve` would**: it looks for every artifact in
+the store before it mounts any app, then loads each artifact, compiles it, runs the `describe()`
+of a component that exports `ikigai:runtime/endpoint-api` (with no authority, under the fuel
+limit), reads its
+imports and exports from its WIT, binds, projects and builds the routes over them. A
+declaration that `serve` would refuse is printed with `cannot be served` and the reason, and
+`check` exits 1. A missing artifact is told from a damaged one.
 
 ## Pooling allocator decision (R-D7)
 

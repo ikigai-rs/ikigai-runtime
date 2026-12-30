@@ -35,9 +35,9 @@ mod transport;
 pub mod wasi;
 
 pub use artifact_store::{
-    parse_digest, AppSlot, ArtifactKind, ArtifactSpace, ArtifactStore, Condition, Held,
-    ReplaceError, ReplaceReport, ReplaceStep, ARTIFACT_PATTERN, ARTIFACT_READ, ARTIFACT_SET,
-    ARTIFACT_WRITE, CONTENT_ARG, DEFAULT_MAX_ARTIFACT_BYTES,
+    address, parse_digest, AppSlot, ArtifactKind, ArtifactSpace, ArtifactStore, Condition, Held,
+    ReplaceError, ReplaceReport, ReplaceStep, Threaded, ARTIFACT_PATTERN, ARTIFACT_READ,
+    ARTIFACT_SET, ARTIFACT_WRITE, CONTENT_ARG, DEFAULT_MAX_ARTIFACT_BYTES,
 };
 pub use budget::Metering;
 pub use compiled_cache::{CacheOutcome, CompiledCache, Origin};

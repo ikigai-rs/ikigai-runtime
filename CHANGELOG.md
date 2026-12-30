@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+- **Run apps from a Turtle declaration, reloaded live** (R3c part 2, ledger #5316). New crate
+  `ikigai-runtime-serve` with the `ikigai-runtime` binary: `serve <declaration>` mounts every app
+  the file names and serves the kernel on a local socket (ikigai-ipc, owner-only; no network
+  door), `check` validates the file and prints what each app would hold, serving nothing (it
+  compiles, and runs an endpoint-api component's `describe()`), `list`
+  prints one line per app, and `add` puts a component in the artifact store and prints its
+  digest. The declaration's own terms (`rt:App`, `rt:artifact`, `rt:world`, `rt:import`,
+  `rt:write`, `rt:pure`, `rt:ceiling`) are proposed with a SHACL shape in
+  `crates/ikigai-runtime-serve/shapes/declaration.shacl.ttl`; routes are core's `ik:`
+  arrangement, read by core's bounded reader and built over the apps' projected endpoints. No
+  authority comes from the file: an app holds the least of `<config home>/runtime-grants.json`,
+  its declared ceiling and the caller, and an app with no grant runs with none. A changed file is
+  validated whole, then applied, cutting the answers of every app that changed or left; a file
+  that does not validate changes nothing and is logged once. `rt:bundle` is refused: signed
+  bundles are not supported yet. `ComponentSpace::endpoints` is now public, so a host can
+  register a mount's endpoints with core's `Registry`.
+  The binary's crate links ikigai-ipc 0.8.2, whose ikigai-wire 0.8.2 asks for postcard's default
+  features, so `heapless` 0.7.17 (RUSTSEC-2026-0574 to -0582) and `atomic-polyfill` 1.0.3
+  (RUSTSEC-2023-0089) are resolved again, for this binary only: the library crates' graphs are
+  unchanged. The fix is `default-features = false` on ikigai-wire's postcard dependency.
+  Upgrade: nothing to migrate; the library crates change only by `ComponentSpace::endpoints`
+  becoming public.
+  Second round: an import's verb is written `ik:verb "Source"`, as core's plans write it (no
+  `rt:verb` and no runtime verb terms); an import may be an IRI node and say `a rt:Import`; an
+  app node must be an IRI and its name holds no `/`, space, control, direction or zero-width
+  character. A route that moved, went, or came to shadow an app's own name no longer serves an
+  answer cached before: routed answers hang from `urn:runtime:routes`, and a change of routes
+  cuts it and every app's answers. A write that names no export, and a binding that names no
+  import, are refused after the mount, listing the names there are
+  (`ComponentEngine::imported_functions` is new). Every printed value and error is escaped by
+  one function. `check` prepares the declaration as `serve` would, says `cannot be served` with
+  the reason and exits 1, tells a damaged artifact from a missing one, never prints the
+  artifact store's two scopes as held, and lists file, environment and network scopes as not
+  usable on this host. `check` and `list` create no folder; a key given twice in the grants file
+  is refused; an app added on reload with no grant gets the start note; a refusal for a missing
+  artifact is tried again on the next look. The socket's kernel has core's Meta renderer, so a
+  contract and `urn:kernel:catalog` can be read over it. `Threaded` and `address` are shared
+  from `artifact_store.rs`; a digest no app runs is forgotten by the engine.
+  Third round: a reload cuts every name an added app or a new mount answers, so an answer given
+  while that name was missing (an import that answered an error) is computed again.
+  `check` and the README no longer call usable a grant this host cannot serve: in the endpoint
+  world a clock or random grant opens nothing (the clock reads 0 and the random bytes repeat),
+  and in the app world a network grant for a host name is not usable (the runtime sends HTTP to
+  the kernel as `urn:http:*` and this host mounts no HTTP module), while one for an IP address
+  opens a socket and is. `check` serves nothing, but it compiles each component and runs the
+  `describe()` of one that exports `ikigai:runtime/endpoint-api`, with no authority and under the
+  fuel limit; every artifact is looked for in the store before any app is mounted, so a missing
+  one does not run another app's `describe()` on every look. Purity stays per app.
+  An empty declaration file is never applied, however long it stays empty: a save in place empties
+  the file first, and one held there past two looks stopped every app. A comment in it runs none.
+  The lock moves `wasm-bindgen` (and its macro, shared and backend crates) from 0.2.129 to
+  0.2.131, through `getrandom` under ikigai-core; it is linked only on a `wasm32` target.
+
+- **Fixed: a read could run a write** (ledger #5316). A mounted component answered every verb: a
+  `Source` on an export the host declares as a write (`AppConfig::sink`, or `rt:write` in a
+  declaration) ran the write, and in the endpoint world the answer was cached. The published
+  0.5.0 has this. An endpoint now refuses a verb it does not declare before any guest code runs
+  (`Unsupported`), `Exists` runs what `Source` runs, and a write's answer is never cacheable. The
+  endpoints an `endpoint-api` component describes follow the same rule.
 - **Serve artifacts by digest, and replace a running app without a restart** (R3c part 1,
   ledger #5315). New in `ikigai-runtime-wasmtime`: `ArtifactStore` and `ArtifactSpace` serve
   `urn:runtime:artifact:{digest}` and `urn:runtime:artifact` from a directory in the host's state

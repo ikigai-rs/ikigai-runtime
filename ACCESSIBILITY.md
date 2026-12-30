@@ -11,7 +11,7 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-runtime/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-runtime/security/advisories/new) |
-| Last reviewed | 2026-11-12 |
+| Last reviewed | 2026-12-29 |
 
 ## What it emits that people read
 
@@ -38,6 +38,26 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
   blake3:… ``. Each has a test in `crates/ikigai-runtime-wasmtime/tests/artifact_store.rs`
   asserting its words. The store's two contracts give each verb a summary a catalog or an
   agent's tool list shows.
+- **The `ikigai-runtime` binary** (`crates/ikigai-runtime-serve`): `check` and `list` print
+  plain text to standard output, one fact per line, each line naming what it is about (`App
+  calc`, `Holds before any caller: …`, `Asked for but not granted, so not held: …`), "nothing"
+  for an empty set, and no meaning carried by color, indentation alone or symbols. `serve`
+  writes one line per event to standard error, each starting `ikigai-runtime:`: a note at start
+  for an app granted but not declared or declared but not granted, each change a reload applied,
+  and a declaration that was not applied with its reason, said once. A refused declaration is
+  one sentence naming the node or term, for example `at <urn:x>: rt:artifact is missing`, and a
+  signed bundle is refused saying that signed bundles are not supported yet.
+  Every value from the declaration or the grants file, and every error, is printed through one
+  function (`escape` in `crates/ikigai-runtime-serve/src/declaration.rs`): a control, a
+  direction or a zero-width character is written as `\u{…}`, so text from a file can neither
+  start a line of its own nor send the terminal an escape; and the reader refuses such
+  characters in names, scopes and functions. `check` says `cannot be served` in words, not by
+  color, and lists a scope this host cannot serve under `Held but not usable on this host`, with
+  the reason in words. `crates/ikigai-runtime-serve/tests/cli.rs`
+  (`text_from_the_files_cannot_forge_a_line_of_check`) runs a forged ceiling and a forged grant
+  through the binary.
+  `crates/ikigai-runtime-serve/tests/cli.rs` asserts `check`'s and `list`'s whole output, and
+  that every line of `check`, `list` and `serve` holds no control character but the newline.
 - **Argument errors** for a projected export (`crates/ikigai-runtime-wasmtime/src/component/values.rs`), naming the argument
   and the value, for example `` `twelve` is not a <WIT type> ``.
 - **A component's `err` result**, answered as `application/problem+json` around the component's
@@ -50,7 +70,7 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
 Not this repository's: what a guest module itself writes (a WASI command's stdout or stderr
 becomes its answer as written; a session module's goes only to the host's
 `with_session_stdio` sink), and the screen or page a host shows any of this on. Nothing here
-writes HTML, SVG, color or a terminal screen.
+writes HTML, SVG, color or a terminal screen; the binary writes plain lines only.
 
 ## Evaluation results
 
@@ -81,6 +101,8 @@ message fragments; they do not measure whether people can understand or operate 
 | Component error results preserve the component's message and problem media type | Pass | `tests/component.rs`: `options_results_and_enums_follow_the_type_map`, run by the command above, asserts `application/problem+json` and the fixture's `is not a number` text. Guest-authored wording is not evaluated. |
 | A kernel denial retains its type and resource name across the jail | Pass | `tests/jail.rs`: `the_capability_floor_holds_across_the_jail`, run by the command above, asserts `Denied` and `urn:host:name` for the fixture. |
 | A fuel overrun retains its error type | Pass | `tests/component.rs`: `a_stock_export_spends_its_fuel_budget_as_over_budget`, run by the command above, asserts `OverBudget`; this does not check the wording. |
+| `ikigai-runtime check` and `list` output is plain text with no meaning by color alone | Pass | `crates/ikigai-runtime-serve/tests/cli.rs`: `check_and_list_read_as_plain_text` compares the whole output of both commands and asserts no control character but the newline (`cargo test -p ikigai-runtime-serve`, cargo 1.100.1). |
+| `ikigai-runtime serve` log lines and refusals are plain one-line sentences | Pass | `crates/ikigai-runtime-serve/tests/cli.rs`: `serve_answers_on_its_socket_and_applies_a_changed_file` asserts every standard-error line is plain; `tests/serve.rs`: `reload_a_malformed_file_leaves_the_running_apps_and_says_why_once` asserts the refusal is said once. |
 | Run failures identify the module, artifact or endpoint and explain how to raise a bound | Fail | Source inspection on 2026-11-12: `src/budget.rs`, `trap_to_error`, emits generic `module` messages without those identifiers or guidance. |
 | Run failure wording avoids implementation details | Fail | Source inspection on 2026-11-12: `src/budget.rs` formats fuel as `budget Some(…)` with Rust debug formatting and passes the engine error chain through in `module failed: …`. |
 | Plain-text names avoid Markdown punctuation | Fail | Source inspection on 2026-11-12: workspace-root path `crates/ikigai-runtime/src/grants.rs`, `check_fs_path`, wraps paths and segments in backticks. How assistive technology speaks them has not been tested. |
@@ -125,3 +147,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-ru
 |---|---|
 | 2026-10-31 | First version. |
 | 2026-11-12 | Record scoped Pass, Fail and Blocked results, current automated evidence and unperformed assistive technology checks. |
+| 2026-12-28 | Add the `ikigai-runtime` binary's `check`, `list` and `serve` output (ledger #5316). |

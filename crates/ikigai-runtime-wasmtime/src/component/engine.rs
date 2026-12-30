@@ -250,6 +250,31 @@ impl ComponentEngine {
             .retain(|key, _| &key.digest != digest);
     }
 
+    /// The functions of the app's own imports in `artifact`, each `interface.function` with the
+    /// version left out: every import but `ikigai:runtime/kernel` and WASI. What an
+    /// [`ImportBindings`] may bind; a host checks a binding against it to refuse one that binds
+    /// nothing.
+    pub fn imported_functions(&self, artifact: &Artifact) -> Result<Vec<String>, EngineError> {
+        let component = self.compile(artifact)?;
+        let engine = &self.inner.engine;
+        let mut out = Vec::new();
+        for (name, item) in component.component_type().imports(engine) {
+            let base = unversioned(name);
+            if base == "ikigai:runtime/kernel" || base.starts_with("wasi:") {
+                continue;
+            }
+            if let ComponentItem::ComponentInstance(instance) = item.ty {
+                for (function, item) in instance.exports(engine) {
+                    if matches!(item.ty, ComponentItem::ComponentFunc(_)) {
+                        out.push(format!("{base}.{function}"));
+                    }
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     /// How many compiled forms the cache holds.
     pub fn cached(&self) -> usize {
         self.inner

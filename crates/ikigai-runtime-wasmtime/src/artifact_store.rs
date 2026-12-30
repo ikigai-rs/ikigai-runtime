@@ -1074,7 +1074,9 @@ struct Mounted {
     threaded: HashMap<usize, Arc<dyn Endpoint>>,
 }
 
-fn address(endpoint: &Arc<dyn Endpoint>) -> usize {
+/// An endpoint's address: the kernel remembers a contract by it, so a wrapper is built once per
+/// endpoint and found again by this key.
+pub fn address(endpoint: &Arc<dyn Endpoint>) -> usize {
     Arc::as_ptr(endpoint) as *const () as usize
 }
 
@@ -1262,9 +1264,19 @@ async fn prepare(
 
 /// Every answer hangs from the app's thread, so a replace can cut what the old artifact computed.
 /// Every other method passes through, so nothing the inner endpoint reports is lost.
-struct Threaded {
+pub struct Threaded {
     inner: Arc<dyn Endpoint>,
     thread: String,
+}
+
+impl Threaded {
+    /// `inner`, with every answer hanging from `thread`.
+    pub fn new(inner: Arc<dyn Endpoint>, thread: impl Into<String>) -> Threaded {
+        Threaded {
+            inner,
+            thread: thread.into(),
+        }
+    }
 }
 
 #[async_trait]
