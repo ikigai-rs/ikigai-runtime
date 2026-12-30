@@ -114,3 +114,8 @@ pub fn app(name: &str, artifact: &str, extra: &str) -> String {
         digest_of(artifact.as_bytes())
     )
 }
+
+/// Remove a test's directory when it ends.
+pub fn remove(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}

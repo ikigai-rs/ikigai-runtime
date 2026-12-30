@@ -3,7 +3,7 @@
 //! A changed declaration is validated WHOLE before anything moves: it is parsed, every app that
 //! changed is loaded from the store, checked, compiled, bound and projected, every endpoint is
 //! registered, and core builds the routes over them. Only then is the kernel's root swapped, the
-//! answers of every app that changed or left are cut, and the kernel told its bindings changed.
+//! answers of every app that changed or left are cut, every name a new mount answers is cut, and the kernel told its bindings changed.
 //! A declaration that fails any step leaves every running app as it was.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -259,6 +259,16 @@ impl Host {
         }
         for app in &cut {
             self.kernel.cut(thread_of(app));
+        }
+        // An answer given while a name was missing hangs from that name: every name an added
+        // app, or a new mount, now answers is cut, so such an answer is computed again.
+        for (name, app) in self.running.lock().expect("the apps").iter() {
+            if old.get(name).is_some_and(|o| Arc::ptr_eq(o, app)) {
+                continue;
+            }
+            for urn in app.space.space.urns() {
+                self.kernel.cut(urn);
+            }
         }
         // A digest no app runs any more leaves the engine's memory.
         let running: BTreeSet<_> = self
