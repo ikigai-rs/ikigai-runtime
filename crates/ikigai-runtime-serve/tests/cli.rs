@@ -329,7 +329,11 @@ fn the_readme_example_runs_comp_calc_end_to_end() {
         "{text}"
     );
     assert!(
-        text.contains("  Holds before any caller: urn:cap:clock:wall\n"),
+        text.contains("  Holds before any caller: nothing\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  Held but not usable on this host: urn:cap:clock:wall (the endpoint world has no WASI"),
         "{text}"
     );
     assert!(
@@ -434,7 +438,7 @@ fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
     std::fs::create_dir_all(dir.join("config")).unwrap();
     std::fs::write(
         dir.join("config/runtime-grants.json"),
-        r#"{"math": ["urn:cap:fs:read:/tmp", "urn:cap:env:HOME", "urn:cap:net:example.com", "urn:cap:clock:wall"]}"#,
+        r#"{"math": ["urn:cap:fs:read:/tmp", "urn:cap:env:HOME", "urn:cap:net:example.com", "urn:cap:net:10.0.0.5:443", "urn:cap:clock:wall", "urn:cap:random:secure"]}"#,
     )
     .unwrap();
     let declaration = dir.join("apps.ttl");
@@ -445,7 +449,7 @@ fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
             app(
                 "math",
                 ADD,
-                " ; rt:ceiling \"urn:cap:fs:read:/tmp\", \"urn:cap:env:HOME\", \"urn:cap:net:example.com\", \"urn:cap:clock:wall\""
+                " ; rt:ceiling \"urn:cap:fs:read:/tmp\", \"urn:cap:env:HOME\", \"urn:cap:net:example.com\", \"urn:cap:net:10.0.0.5:443\", \"urn:cap:random:secure\", \"urn:cap:clock:wall\""
             )
         ),
     )
@@ -461,7 +465,7 @@ fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
     assert!(ok, "{said}");
     assert_plain(&out);
     assert!(
-        out.contains("  Holds before any caller: urn:cap:clock:wall\n"),
+        out.contains("  Holds before any caller: nothing\n"),
         "{out}"
     );
     let unusable = out
@@ -472,11 +476,15 @@ fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
         "urn:cap:fs:read:/tmp (this host has no jail root",
         "urn:cap:env:HOME (this host has no environment values",
         "urn:cap:net:example.com (the endpoint world has no WASI",
+        "urn:cap:net:10.0.0.5:443 (the endpoint world has no WASI",
+        "urn:cap:clock:wall (the endpoint world has no WASI, so a clock or random grant opens nothing",
+        "urn:cap:random:secure (the endpoint world has no WASI, so a clock or random grant opens nothing",
     ] {
         assert!(unusable.contains(scope), "{unusable}");
     }
 
-    // In the app world a network grant is usable, so it is held; the others still are not.
+    // In the app world the clock, the random bytes and a socket to an IP address are usable; a
+    // host name is not, since this host mounts no HTTP module.
     let text = std::fs::read_to_string(&declaration).unwrap();
     std::fs::write(
         &declaration,
@@ -493,7 +501,22 @@ fn check_says_a_grant_this_host_cannot_serve_is_not_usable() {
     ]);
     assert!(ok, "{said}");
     assert!(
-        out.contains("  Holds before any caller: urn:cap:clock:wall, urn:cap:net:example.com\n"),
+        out.contains(
+            "  Holds before any caller: urn:cap:clock:wall, urn:cap:net:10.0.0.5:443, urn:cap:random:secure\n"
+        ),
         "{out}"
     );
+    let unusable = out
+        .lines()
+        .find(|l| l.starts_with("  Held but not usable on this host: "))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        unusable.contains(
+            "urn:cap:net:example.com (a host name is reached over HTTP, sent to the kernel as urn:http:*, and this host mounts no HTTP module, so every call answers \"no endpoint resolved for urn:http:get\""
+        ),
+        "{unusable}"
+    );
+    assert!(!unusable.contains("10.0.0.5"), "{unusable}");
+    assert!(!unusable.contains("clock"), "{unusable}");
+    remove(&dir);
 }

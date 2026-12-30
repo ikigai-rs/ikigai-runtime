@@ -45,7 +45,13 @@ async fn the_readme_serve_example_runs_comp_calc() {
         "{checked}"
     );
     assert!(
-        checked.contains("  Holds before any caller: urn:cap:clock:wall\n"),
+        checked.contains("  Holds before any caller: nothing\n"),
+        "{checked}"
+    );
+    assert!(
+        checked.contains(
+            "  Held but not usable on this host: urn:cap:clock:wall (the endpoint world has no WASI"
+        ),
         "{checked}"
     );
     assert!(
@@ -68,4 +74,5 @@ async fn the_readme_serve_example_runs_comp_calc() {
         .await
         .unwrap();
     assert_eq!(sum.bytes, b"42");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -149,20 +149,37 @@ pub fn holds(grant: Option<&BTreeSet<String>>, ceiling: &BTreeSet<String>) -> Ca
 
 /// Why this host cannot serve `scope` to an app in `world`, if it cannot: it mounts, and every
 /// call that uses it is refused or finds nothing. A file grant needs a jail root and an
-/// environment grant needs values, which this host has neither of; a network grant opens a
-/// socket or HTTP only in the app world.
+/// environment grant needs values, which this host has neither of. A network grant opens a
+/// socket only in the app world and only for an IP address: a host name is reached over HTTP,
+/// which the runtime sends to the kernel as `urn:http:*`, and this host mounts no HTTP module.
+/// The endpoint world has no WASI, so a clock or random grant opens nothing there.
 pub fn unusable(
     scope: &str,
     world: ikigai_runtime_wasmtime::component::World,
 ) -> Option<&'static str> {
+    use ikigai_runtime_wasmtime::component::World;
     if scope.starts_with("urn:cap:fs:") {
         Some("this host has no jail root, so a file grant mounts but every file call is refused")
     } else if scope.starts_with("urn:cap:env:") {
         Some("this host has no environment values for an app, so a granted name reads as absent")
-    } else if scope.starts_with("urn:cap:net:")
-        && world == ikigai_runtime_wasmtime::component::World::Endpoint
-    {
+    } else if scope.starts_with("urn:cap:net:") && world == World::Endpoint {
         Some("the endpoint world has no WASI, so a network grant opens nothing; use rt:AppWorld")
+    } else if scope
+        .strip_prefix("urn:cap:net:")
+        .is_some_and(|target| !names_an_ip(target))
+    {
+        Some(
+            "a host name is reached over HTTP, sent to the kernel as urn:http:*, and this host \
+             mounts no HTTP module, so every call answers \"no endpoint resolved for \
+             urn:http:get\"; a grant for an IP address opens a socket and is usable",
+        )
+    } else if world == World::Endpoint
+        && (scope.starts_with("urn:cap:clock:") || scope.starts_with("urn:cap:random:"))
+    {
+        Some(
+            "the endpoint world has no WASI, so a clock or random grant opens nothing: the clock \
+             reads 0 and the random bytes repeat",
+        )
     } else if scope == ikigai_runtime_wasmtime::ARTIFACT_READ
         || scope == ikigai_runtime_wasmtime::ARTIFACT_WRITE
     {
@@ -170,4 +187,23 @@ pub fn unusable(
     } else {
         None
     }
+}
+
+/// Whether a network grant's target (after `urn:cap:net:`) is an IP address, with or without a
+/// port, or every address (`*`): such a grant opens a socket. An exclusion (a leading `-`) is
+/// read by what it excludes.
+fn names_an_ip(target: &str) -> bool {
+    use std::net::{IpAddr, SocketAddr};
+    let target = target.strip_prefix('-').unwrap_or(target);
+    let target = target.split('/').next().unwrap_or(target);
+    target == "*"
+        || target.parse::<IpAddr>().is_ok()
+        || target.parse::<SocketAddr>().is_ok()
+        || target
+            .rsplit_once(':')
+            .is_some_and(|(ip, port)| ip.parse::<IpAddr>().is_ok() && port.parse::<u16>().is_ok())
+        || target
+            .strip_prefix('[')
+            .and_then(|t| t.strip_suffix(']'))
+            .is_some_and(|ip| ip.parse::<IpAddr>().is_ok())
 }

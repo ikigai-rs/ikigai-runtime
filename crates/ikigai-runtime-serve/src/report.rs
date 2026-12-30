@@ -38,8 +38,10 @@ fn store_state(store: &ArtifactStore, digest: &ikigai_runtime::ArtifactDigest) -
     }
 }
 
-/// `check`: what each app would hold, beside what it asks for and what it is granted. Runs
-/// nothing, compiles nothing.
+/// `check`: what each app would hold, beside what it asks for and what it is granted. This
+/// function only prints; the binary's `check` prepares the declaration as `serve` would first,
+/// which compiles each component and runs the `describe()` of one that exports
+/// `ikigai:runtime/endpoint-api`, with no authority and under the fuel limit.
 ///
 /// `served` is what preparing the declaration as `serve` would said: `Err` with the reason when
 /// it cannot be served (an artifact missing or damaged, a write or binding naming nothing, a

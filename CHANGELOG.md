@@ -5,7 +5,7 @@
 - **Run apps from a Turtle declaration, reloaded live** (R3c part 2, ledger #5316). New crate
   `ikigai-runtime-serve` with the `ikigai-runtime` binary: `serve <declaration>` mounts every app
   the file names and serves the kernel on a local socket (ikigai-ipc, owner-only; no network
-  door), `check` validates the file and prints what each app would hold, running nothing, `list`
+  door), `check` validates the file and prints what each app would hold, serving nothing (it compiles and runs an endpoint-api component's `describe()`), `list`
   prints one line per app, and `add` puts a component in the artifact store and prints its
   digest. The declaration's own terms (`rt:App`, `rt:artifact`, `rt:world`, `rt:import`,
   `rt:write`, `rt:pure`, `rt:ceiling`) are proposed with a SHACL shape in
@@ -39,6 +39,16 @@
   artifact is tried again on the next look. The socket's kernel has core's Meta renderer, so a
   contract and `urn:kernel:catalog` can be read over it. `Threaded` and `address` are shared
   from `artifact_store.rs`; a digest no app runs is forgotten by the engine.
+  Third round: a reload cuts every name an added app or a new mount answers, so an answer given
+  while that name was missing (an import that answered an error) is computed again.
+  `check` and the README no longer call usable a grant this host cannot serve: in the endpoint
+  world a clock or random grant opens nothing (the clock reads 0 and the random bytes repeat),
+  and in the app world a network grant for a host name is not usable (the runtime sends HTTP to
+  the kernel as `urn:http:*` and this host mounts no HTTP module), while one for an IP address
+  opens a socket and is. `check` serves nothing, but it compiles each component and runs the
+  `describe()` of one that exports `ikigai:runtime/endpoint-api`, with no authority and under the
+  fuel limit; every artifact is looked for in the store before any app is mounted, so a missing
+  one does not run another app's `describe()` on every look. Purity stays per app.
   The lock moves `wasm-bindgen` (and its macro, shared and backend crates) from 0.2.129 to
   0.2.131, through `getrandom` under ikigai-core; it is linked only on a `wasm32` target.
 

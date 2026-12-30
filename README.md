@@ -108,7 +108,9 @@ ikigai-runtime add <file> [--store DIR]
   (ikigai-ipc; owner-only, `0600`). The default is `<runtime dir>/ikigai/runtime.sock`. There is
   no network door.
 - **`check`** validates the declaration and prints, per app, what the declaration asks for, what
-  the config home grants and what the app would hold. It runs nothing and compiles nothing.
+  the config home grants and what the app would hold. It serves nothing, but it does compile each
+  component, and it runs the `describe()` of a component that exports
+  `ikigai:runtime/endpoint-api`, with no authority and under the fuel limit.
 - **`list`** prints one line per declared app: its digest, world and whether the store holds it.
 - **`add`** puts a component into the artifact store (by default `~/.ikigai/runtime-artifacts`)
   and prints its digest.
@@ -151,7 +153,7 @@ Build the fixture, put it in a store, and write the config home's grant:
 rustup target add wasm32-wasip2
 cargo build --release --manifest-path fixtures/comp-calc/Cargo.toml --target wasm32-wasip2
 cp fixtures/comp-calc/target/wasm32-wasip2/release/comp_calc.wasm .
-cargo install --path crates/ikigai-runtime-serve
+cargo install --locked --path crates/ikigai-runtime-serve
 DIGEST=$(ikigai-runtime add comp_calc.wasm --store store)
 mkdir -p config
 echo '{"calc": ["urn:cap:clock:wall"]}' > config/runtime-grants.json
@@ -184,24 +186,37 @@ ikigai-runtime check apps.ttl --store store --config-home config
 ikigai-runtime serve apps.ttl --store store --config-home config --socket runtime.sock
 ```
 
-`check` prints, among its lines, `Holds before any caller: urn:cap:clock:wall` and
-`Asked for but not granted, so not held: urn:cap:net:example.com`. A client on the socket then
-asks `urn:runtime:app:calc:calc:add` with `a=2` and `b=40` (for example `ikigai --socket
-runtime.sock urn:runtime:app:calc:calc:add a=2 b=40`) and is answered `42`. The socket's kernel
-renders contracts, so `urn:kernel:catalog` and each app's contract can be read over it.
+`check` prints, among its lines, `Holds before any caller: nothing`, `Held but not usable on
+this host: urn:cap:clock:wall (the endpoint world has no WASI, …)` and `Asked for but not
+granted, so not held: urn:cap:net:example.com`: the endpoint world opens no clock, so the grant
+is held but gives the app nothing, and the example needs none to add. The import `find` is bound
+to `urn:geo:find`, which nothing on this host answers, so `locate` fails until something answers
+that name; `add` needs no import. A client on the socket then asks `urn:runtime:app:calc:calc:add`
+with `a=2` and `b=40`, for example with
+`ikigai --connect ./runtime.sock -c 'source urn:runtime:app:calc:calc:add a=2 b=40'`, and is
+answered `42`. The socket's kernel renders contracts, so `urn:kernel:catalog` and each app's
+contract can be read over it.
 
-**What this host cannot serve.** It has no jail root and no environment values for an app. A
-file grant (`urn:cap:fs:…`) mounts, but every file call is refused ("this host has no jail
-root"); an environment grant (`urn:cap:env:…`) reads as absent. A network grant
-(`urn:cap:net:…`) opens a socket or HTTP only in the app world (`rt:AppWorld`); in the
-endpoint world it opens nothing. `check` lists such a scope under `Held but not
-usable on this host`, never as held, and it never lists the artifact store's two scopes, which
-the runtime strips from every app.
+**What this host cannot serve.** It has no jail root, no environment values for an app, and no
+HTTP module. A file grant (`urn:cap:fs:…`) mounts, but every file call is refused ("this host
+has no jail root"); an environment grant (`urn:cap:env:…`) reads as absent. In the endpoint
+world, which has no WASI, a network grant opens nothing, and a clock grant
+(`urn:cap:clock:wall`) or a random grant (`urn:cap:random:secure`) opens nothing either: the
+clock reads 0 and the random bytes repeat. In the app world (`rt:AppWorld`) a network grant for
+an IP address (`urn:cap:net:10.0.0.5:443`) opens a socket and is usable, but a grant for a host
+name (`urn:cap:net:example.com`) is not: the runtime sends HTTP to the kernel as `urn:http:*`,
+this host mounts no HTTP module, and every call answers "no endpoint resolved for
+urn:http:get". `check` lists each such scope under `Held but not usable on this host`, with its
+reason, never as held, and it never lists the artifact store's two scopes, which the runtime
+strips from every app.
 
 **Purity is per app.** `rt:pure true` says every export of the app is a pure function of its
 inputs; there is no per-export purity in this release. `check` says so for each app.
 
-**`check` runs nothing but proves everything `serve` would**: it loads each artifact, reads its
+**`check` serves nothing but proves everything `serve` would**: it looks for every artifact in
+the store before it mounts any app, then loads each artifact, compiles it, runs the `describe()`
+of a component that exports `ikigai:runtime/endpoint-api` (with no authority, under the fuel
+limit), reads its
 imports and exports from its WIT, binds, projects and builds the routes over them. A
 declaration that `serve` would refuse is printed with `cannot be served` and the reason, and
 `check` exits 1. A missing artifact is told from a damaged one.

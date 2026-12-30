@@ -167,6 +167,27 @@ impl Host {
         let mut changes = Vec::new();
         let mut notes = Vec::new();
         let mut cut = BTreeSet::new();
+        // Every artifact is looked for before any app is mounted: a mount runs guest code (the
+        // `describe()` of an endpoint-api component), which a missing artifact elsewhere in the
+        // file would otherwise have run again on every look until it is added.
+        for (name, app) in &declaration.apps {
+            if let Some(old) = running.get(name) {
+                if old.declaration.artifact == app.artifact {
+                    continue;
+                }
+            }
+            if let Err(e) = self.store.meta(&app.artifact) {
+                return Err(Refusal {
+                    reason: format!(
+                        "app {} was not started from {}: the load step failed: {}",
+                        app.name,
+                        app.artifact,
+                        plain_error(&e)
+                    ),
+                    retry: true,
+                });
+            }
+        }
         for (name, app) in &declaration.apps {
             let holding = holds(self.grants.of(name), &app.ceiling);
             if let Some(old) = running.get(name) {

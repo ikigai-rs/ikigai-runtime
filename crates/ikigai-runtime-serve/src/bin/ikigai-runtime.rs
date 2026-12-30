@@ -25,7 +25,9 @@ Usage:
   ikigai-runtime add <file> [--store DIR]
 
 serve  runs the declared apps on a local socket and applies the file again when it changes.
-check  validates the declaration and prints what each app would hold. It runs nothing.
+check  validates the declaration and prints what each app would hold. It serves nothing, but it
+       compiles each component and runs the describe() of one that exports
+       ikigai:runtime/endpoint-api, with no authority and under the fuel limit.
 list   prints one line per declared app.
 add    puts a component into the artifact store and prints its digest.
 
@@ -177,8 +179,9 @@ fn run(options: Options) -> Result<(), Refused> {
             let declaration = ikigai_runtime_serve::parse(&text).map_err(|e| e.to_string())?;
             let grants = grants_of(&options)?;
             let store = store_read(&options)?;
-            // Prepare it as `serve` would (load, compile, bind, project, build the routes),
-            // and run nothing.
+            // Prepare it as `serve` would (load, compile, bind, project, build the routes) and
+            // serve nothing. Mounting runs the `describe()` of a component that exports
+            // `ikigai:runtime/endpoint-api`, with no authority and under the fuel limit.
             let host = Host::new(Arc::clone(&store), grants.clone(), Arc::new(|_: &str| {}))?;
             let served = futures::executor::block_on(host.prepare(&text))
                 .map(|_| ())
