@@ -81,6 +81,11 @@ requires the agent's own words to sit in a quoted block labeled "The agent wrote
 host's facts and never in a heading or a button, so a screen reader announces whose words they
 are before reading them.
 
+The worker loop design spike (ledger #5730, `docs/design/worker-loop.md`) adds no output of this
+repository's either. The page it proposes (section 6) would be a host's, with its own checks; the
+design keeps every state in words ("an agent is working", "the loop is off"), gives totals as a
+table with headings, and labels its two buttons with what they do.
+
 ## Evaluation results
 
 Reviewed on 2026-11-12 against main at
@@ -158,3 +163,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-ru
 | 2026-11-12 | Record scoped Pass, Fail and Blocked results, current automated evidence and unperformed assistive technology checks. |
 | 2026-12-28 | Add the `ikigai-runtime` binary's `check`, `list` and `serve` output (ledger #5316). |
 | 2027-01-01 | Note that the agent design spike adds no output of this repository's (ledger #5629). |
+| 2027-01-01 | Note that the worker loop design spike adds none either (ledger #5730). |
