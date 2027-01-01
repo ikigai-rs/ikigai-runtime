@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Design spike: an agent that runs as a WebAssembly guest** (ledger #5629).
+  `docs/design/agent-guest.md` designs an agent that holds only what its task is granted: its
+  loop, its tools as its grant, the model as a grant, waiting (with a measurement), starting a run,
+  building and git without a shell, what it does not protect against, extension, the pieces and
+  crates, and build items. A test fixture proves the main claim: `fixtures/agent-reviewer`, a
+  core-module reviewer guest, and `tests/agent_reviewer.rs` (feature `jail-fixtures`), where a
+  scripted model obeys planted instructions, every attempt reaches the kernel and is refused, the
+  canary's text is in no name, and the honest review is still written; a native loop with file
+  access leaks the same canary; and a grant of a private read plus a second write lets it leave.
+  Upgrade: nothing to migrate; no library API changes.
+
 - **Run apps from a Turtle declaration, reloaded live** (R3c part 2, ledger #5316). New crate
   `ikigai-runtime-serve` with the `ikigai-runtime` binary: `serve <declaration>` mounts every app
   the file names and serves the kernel on a local socket (ikigai-ipc, owner-only; no network

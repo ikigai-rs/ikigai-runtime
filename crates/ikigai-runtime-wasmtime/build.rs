@@ -27,6 +27,12 @@ fn main() {
     // which the target's linker (wasm-component-ld) emits as components.
     const FIXTURES: &[(&str, &str, &str)] = &[
         ("jail-guest", "wasm32-unknown-unknown", "jail_guest.wasm"),
+        // The reviewer agent prototype (ledger #5629, docs/design/agent-guest.md).
+        (
+            "agent-reviewer",
+            "wasm32-unknown-unknown",
+            "agent_reviewer.wasm",
+        ),
         ("p1-cmd", "wasm32-wasip1", "p1cmd.wasm"),
         ("comp-endpoint", "wasm32-wasip2", "comp_endpoint.wasm"),
         ("comp-calc", "wasm32-wasip2", "comp_calc.wasm"),
