@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Design: peel-off work** (ledger #2121). `docs/design/peel-off-work.md`: a small piece of
+  computation that an agent writes, runs and keeps for the next one is an ordinary job, kept as a
+  script. Accepted by the owner on 2027-01-01, with six decisions. No code changes.
+
 - **A deadline is on time on a slowed machine** (ledger #5707). The ticker counted its sleeps as
   milliseconds, so a stretched sleep made every deadline late. Now each store with a deadline
   checks its own monotonic clock at every tick, and ends at the first tick after its time. On
