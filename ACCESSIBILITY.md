@@ -11,7 +11,7 @@ the [ACCESSIBILITY.md template](https://github.com/mgifford/ACCESSIBILITY.md) (M
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-runtime/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-runtime/security/advisories/new) |
-| Last reviewed | 2026-12-29 |
+| Last reviewed | 2027-01-01 |
 
 ## What it emits that people read
 
@@ -71,6 +71,15 @@ Not this repository's: what a guest module itself writes (a WASI command's stdou
 becomes its answer as written; a session module's goes only to the host's
 `with_session_stdio` sink), and the screen or page a host shows any of this on. Nothing here
 writes HTML, SVG, color or a terminal screen; the binary writes plain lines only.
+
+The agent design spike (ledger #5629, `docs/design/agent-guest.md`) adds no output of this
+repository's: its reviewer fixture and tests are test code, and the words they assert are the
+test's own. The request to a person it proposes (section 9) would be a page in a host such as
+ikigai-hearth, which must carry its own checks; the design keeps its meaning in words (the
+refused name, the one scope asked for, the end time) and offers two labeled choices. It also
+requires the agent's own words to sit in a quoted block labeled "The agent wrote:", after the
+host's facts and never in a heading or a button, so a screen reader announces whose words they
+are before reading them.
 
 ## Evaluation results
 
@@ -148,3 +157,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-ru
 | 2026-10-31 | First version. |
 | 2026-11-12 | Record scoped Pass, Fail and Blocked results, current automated evidence and unperformed assistive technology checks. |
 | 2026-12-28 | Add the `ikigai-runtime` binary's `check`, `list` and `serve` output (ledger #5316). |
+| 2027-01-01 | Note that the agent design spike adds no output of this repository's (ledger #5629). |

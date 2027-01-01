@@ -1,0 +1,20 @@
+# The reviewer agent prototype (ledger #5629, docs/design/agent-guest.md): a core-module guest
+# built for wasm32-unknown-unknown by `ikigai-runtime-wasmtime`'s build.rs under the
+# `jail-fixtures` feature. Its OWN workspace (an empty `[workspace]` table), like `jail-guest`.
+[package]
+name = "agent-reviewer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ikigai-runtime-guest = { path = "../../crates/ikigai-runtime-guest" }
+
+[profile.release]
+opt-level = "s"
+lto = true
