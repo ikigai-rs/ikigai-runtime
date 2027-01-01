@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Design spike: a loop on a worker machine that pulls runtime jobs** (ledger #5730).
+  `docs/design/worker-loop.md`, for the owner to accept: one loop in an account of its own takes
+  jobs from a leased ikigai-layers tuplespace with inputs by digest, reads the ledger and the
+  queue in a fixed order, gives way to a working agent or a person at the machine within one
+  epoch tick, and shows totals only. It lists what the tuplespace lacks (an attempt cap with a
+  dead letter, a give-way release), how `worker.py` of ikigai-gonk-starter can run an agent guest
+  with no change, and eleven build items. No code changes.
+
 - **Design: peel-off work** (ledger #2121). `docs/design/peel-off-work.md`: a small piece of
   computation that an agent writes, runs and keeps for the next one is an ordinary job, kept as a
   script. Accepted by the owner on 2027-01-01, with six decisions. No code changes.
