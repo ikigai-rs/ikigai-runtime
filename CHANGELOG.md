@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Design: peel-off work** (ledger #2121). `docs/design/peel-off-work.md`: a small piece of
+  computation that an agent writes, runs and keeps for the next one is an ordinary job, kept as a
+  script. Accepted by the owner on 2027-01-01, with six decisions. No code changes.
+
 - **Design spike: an agent that runs as a WebAssembly guest** (ledger #5629).
   `docs/design/agent-guest.md` designs an agent that holds only what its task is granted: its
   loop, its tools as its grant, the model as a grant, waiting (with a measurement), starting a run,
