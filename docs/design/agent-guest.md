@@ -22,8 +22,9 @@ it is advice. An agent that is a guest holds nothing at start (`world endpoint` 
 `crates/ikigai-runtime-wasmtime/src/core_tier.rs:283`), and every request it makes leaves through
 that one import, where the host clamps the guest's claimed capability to the session's
 (`fixtures/jail-guest`'s `escalate`, tested in `tests/jail.rs`,
-`the_capability_floor_holds_across_the_jail`). So what the agent may do is exactly what its
-grant names, and what the model tells it to do beyond that is refused by the kernel, not by the
+`the_capability_floor_holds_across_the_jail`). So what the agent may do is what its
+grant names, plus any name that asks for no grant; confining the run to a list of names closes
+that second part (section 7). What the model tells it to do beyond that is refused by the kernel, not by the
 agent's good behavior. The prototype shows it against a model that obeys every instruction it is
 shown.
 
@@ -123,7 +124,8 @@ everything the agent read. So a task states its models as a grant, `urn:cap:llm:
 but **that cannot be enforced today**: a local provider has no `urn:cap:llm:use:` scope (the scope
 is checked only when the provider's key is in ikigai-secret), so a grant cannot tell a local
 provider from any other it lacks a key for. A `urn:cap:llm:use:<provider>` check for every
-provider, keyed or not, is a build item (ikigai-llm).
+provider, keyed or not, is a build item (ikigai-llm). It refuses callers that use a local
+provider today without the scope, so it is a breaking change and needs an upgrade step.
 A host's trust set (`docs/design/trust-set.md`) is where a person decides which providers count
 as "inside".
 
@@ -234,6 +236,16 @@ and a record.**
 | A way to stop it | Delete on the run's name; the host drops the future | the same | the same |
 | Record | every kernel request the run made, refusals included, with the answer's digest | what it read and wrote | the same, plus every model ask |
 
+**How a run is confined when a granted name uses other names.** A confinement follows every
+sub-request. So a list that holds only `urn:llm:ask` makes the model unreachable: the facade's own
+request to `urn:llm:<provider>:ask` has nowhere to go. Adding the provider's name to the list mends
+that and lets the agent call the provider directly. Neither is wanted. ikigai-core already has the
+answer: the host puts each granted module in the list as a `Level` behind a `Mount` on the granted
+name. The facade then finds its provider inside its own level, and the agent cannot name it. The
+test `a_confined_run_reaches_what_a_granted_name_uses_and_cannot_name_it`
+(`crates/ikigai-runtime-wasmtime/tests/confined_run.rs`) shows all three cases. The prototype did
+not meet this, because its scripted model asks for nothing.
+
 The compiler and the reviewer fill the same columns with the same words. Nothing in the run
 assumes a model.
 
@@ -319,7 +331,7 @@ Accepting is choosing a grant at most that; the owner may narrow it.
   was produced. It proves nothing about how.
 - **A signed receipt**: the host signs (program digest, input digests, grant, limits, output
   digest, fuel consumed). It binds the host to a claim; it does not prove the claim. Needs the
-  host's signing key (ikigai-identity) and is a build item.
+  host's signing key (ikigai-sign) and is a build item.
 - **The same job on a second machine**: the strongest, and only possible if the run is
   deterministic. **The runtime offers both a fixed clock and seeded random numbers, for guests
   that import WASI**: `wasi::deterministic_builder` (`wasi.rs:95-101`) sets a fixed wall clock and
@@ -495,7 +507,7 @@ reader announces the label before the quote, so the difference does not depend o
 | Clamp of a guest's claimed capability | `core_tier.rs`, tested in `tests/jail.rs` | nothing |
 | The tool list from the grant | ikigai-core: `urn:kernel:actions`, `Capability::satisfies` | the guest's parse of it; not built in the prototype, which takes its tool grammar as fixed |
 | A confinement of the names a run sees | ikigai-core: `Confine`; used by the prototype | a host that always confines a run (required, section 7) |
-| The model call | ikigai-llm: `urn:llm:ask` | multi-turn `messages`, tool calls, usage; host-bound net (section 3) |
+| The model call | ikigai-llm: `urn:llm:ask` | multi-turn `messages`, tool calls; host-bound net (section 3) |
 | A model name in the grant | ikigai-llm: `urn:cap:llm:use:<provider>`, keyed providers only | per model; a scope for a local provider |
 | Model usage | ikigai-llm: `urn:llm:ask as=application/json` answers `usage` | a spend ceiling |
 | Keys never held by the caller | ikigai-llm: `SecretReader` (ledger #2706) | nothing |
@@ -518,7 +530,7 @@ In ikigai-agent:
 
 | Crate | Depends on | Why its own |
 |---|---|---|
-| `ikigai-agent-core` | `serde` only (no engine, no core) | the task, the tool-call grammar, the run record, the resource names: data that guest, host and test kit all read. Builds for wasm32 and native. |
+| `ikigai-agent-core` | `serde` only (no engine, no core) | the task, the tool-call grammar, the agent's own resource names: data that guest, host and test kit all read. The run's names and its record are the runtime's (section 5.2). Builds for wasm32 and native. |
 | `ikigai-agent-guest` | `ikigai-agent-core`, `ikigai-runtime-guest` | the loop, built for wasm32 as an `endpoint` component. The only crate that becomes the artifact. |
 | `ikigai-agent-host` | `ikigai-agent-core`, `ikigai-runtime`, `ikigai-runtime-wasmtime`, `ikigai-core` | starts a run (artifact, grant, confinement, limits, deadline), adds a model, steps and a task in words over the runtime's run (`urn:run:*`). Links the engine, so it is kept out of the others. |
 | `ikigai-agent-testkit` | `ikigai-agent-core`, `ikigai-agent-host`, `ikigai-core` | the scripted model, planted instructions, canaries and the assertions (each attempt reached the kernel and was refused; the canary is in no name). Anyone attacks their own agent with it. A dev-dependency elsewhere. |
@@ -538,10 +550,10 @@ Each one pull request, in order.
 | 1 | ikigai-runtime | The epoch ticker follows a clock: advance the epoch by the ticks elapsed on a monotonic `Instant`, not one per sleep | at a stretched sleep (a test ticker whose sleep is slowed), a deadline fires within two ticks of its time |
 | 2 | ikigai-runtime | Carry `IssueContext::with_not_after` to the core tier (`JailTransport`), and enforce it with a timer around `invoke` on both tiers, so a run waiting on a host call is stopped at its end time | a guest whose host call sleeps past the deadline ends `Timeout` at the deadline, not after the call |
 | 3 | ikigai-core | The verb and the answer's digest in each `issue_traced` event | every host call of a guest is seen once, refusals included, in order, with its verb |
-| 4 | ikigai-runtime | The run: `urn:program:digest:`, `urn:run:id:`, inputs by digest, confinement always on, lease, stop, record (section 5) | a compiler-like guest with no model runs, is stopped, and its record lists each request |
+| 4 | ikigai-runtime | The run: `urn:program:digest:`, `urn:run:id:`, inputs by digest, confinement always on, lease, stop, record (section 5) | a compiler-like guest with no model runs, is stopped, and its record lists each request; a granted name that uses other names works under the confinement, and the guest cannot name those |
 | 5 | ikigai-runtime | A shared compute pool: runs started by a run draw from its remaining fuel and time | two children under one grant spend at most the grant between them |
 | 6 | ikigai-llm | `messages`, tool definitions and tool-call answers; a spend ceiling over `usage` | a scripted backend returns tool calls; the facade performs none; an ask past the ceiling is refused |
-| 7 | ikigai-llm | Host-bound backend net authority; `urn:cap:llm:use:<provider>:model:<model>`; the scope checked for every provider, local ones included | a caller with no net scope reaches a granted model and no other; a local provider is refused without its scope |
+| 7 | ikigai-llm | Host-bound backend net authority; `urn:cap:llm:use:<provider>:model:<model>`; the scope checked for every provider, local ones included | a caller with no net scope reaches a granted model and no other; a local provider is refused without its scope; a grant from before the change is upgraded or the refusal says what to add |
 | 8 | ikigai-agent | `ikigai-agent-core`: task, grammar, names | round-trip and parse tests |
 | 9 | ikigai-agent | `ikigai-agent-testkit`: move this prototype's scripted model, planted file and canary asserts | its own tests against a do-nothing guest |
 | 10 | ikigai-agent | `ikigai-agent-guest` as an `endpoint` component; tool list from `urn:kernel:actions` | this prototype's tests, moved, on the component |
