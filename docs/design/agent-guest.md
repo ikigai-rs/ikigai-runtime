@@ -1,14 +1,27 @@
 # An agent that runs as a WebAssembly guest
 
-Status: design spike (ledger #5629). A design, with one prototype that proves its main claim: a
-reviewer guest, in `fixtures/agent-reviewer/`, tested in
-`crates/ikigai-runtime-wasmtime/tests/agent_reviewer.rs`. Both are to move to
-[ikigai-agent](https://github.com/ikigai-rs/ikigai-agent); nothing in this runtime depends on them.
+Status: **accepted by the owner, 2027-01-01** (ledger #5629), with the six decisions below. A
+design, with one prototype that proves its main claim: a reviewer guest, in
+`fixtures/agent-reviewer/`, tested in `crates/ikigai-runtime-wasmtime/tests/agent_reviewer.rs`. Both
+are to move to [ikigai-agent](https://github.com/ikigai-rs/ikigai-agent); nothing in this runtime
+depends on them.
 
 The goal, in the owner's words: "an extensible agentic framework that can do almost anything that
 we want, but only that." Each recommendation below is judged against both halves: **almost
 anything** (a new ability is a new name, never a new agent program) and **only that** (every
 ability is a name the kernel checks against the task's grant).
+
+**Decided:**
+
+1. The run belongs to ikigai-runtime and serves every guest program, not only agents (section 5).
+2. Every run is confined to a fixed list of names (section 7).
+3. A running agent never gains authority. More authority means a new run (section 9).
+4. What a person grants from a request page is one thing, for one run. There is no "always", and no
+   wildcard (section 9).
+5. Every model provider needs its own scope, local ones included (section 3). This changes
+   ikigai-llm for existing callers, so its item carries an upgrade step.
+6. The order of work: design documents, then pull requests and drafts, then code changes, and those
+   only once compiling runs in a guest.
 
 Versions checked: this repository at `01e5f49`, `ikigai-core` 0.5.7 (the lockfile's), `ikigai-llm`
 0.22.0, `ikigai-repo` 0.8.1, `ikigai-script` 0.7.4, `ikigai-module` 0.8.0, as published in the
@@ -220,10 +233,27 @@ the endpoint's property, not the runtime's.
 An agent is one kind of job. This section describes the general part first, a **run** of any
 guest, with no model in it, and then what an agent adds.
 
-### 5.1 The run
+### 5.1 The job and the run
 
-A run is: **a program by digest, its inputs by digest, grants, limits, a lease, a way to stop it,
-and a record.**
+A **job** is an unchanging description of what is asked, named by its own digest
+(`urn:job:digest:<digest>`): the program by digest, its calling convention, its inputs by name and
+digest, the names of its outputs, and the limits it needs. It holds no host, no person, no grant
+and no time.
+
+A **run** is one attempt at a job on one host. It adds the grant, the confinement, an end time, the
+state, a way to stop it, and the record. Two runs of one job can be compared, because they share the
+job's name: a retry, a second host's check, a compile asked for twice.
+
+**A host that cannot give the limits a job needs refuses it, and never lowers them silently.** A
+program that is refused more memory may carry on and give a different answer that looks finished.
+
+**A run has an end time, and no lease of its own.** If it was taken from a queue, it also carries the
+name of that **claim** and its attempt number, as data. The queue keeps the lease. When the claim is
+lost, the host stops the run. A second lease, kept by the host that does the work, could disagree
+with the first.
+
+The agent's job also holds what its task says in words. A job that asks a model, or reads a name
+whose answer changes, still has a digest; its runs are not expected to agree (section 5.5).
 
 | Part | What it is | A compiler given sources | The reviewer agent |
 |---|---|---|---|
@@ -232,7 +262,7 @@ and a record.**
 | Grants | a capability the host attenuates (`Capability::root().attenuate([...])`), never the program | read its inputs, write one output | read the directory, ask one model, write one review |
 | Confinement | the list of names the run can resolve at all (`ikigai_core::Confine`); required, see section 7 | its inputs and its output | its inputs, the model, its output |
 | Limits | fuel, memory, a deadline, output size | the same | the same, plus steps and model spend |
-| Lease | who holds the run and until when; renewed while it runs, lost if the holder goes | the queue's worker | the host that started it |
+| End time | when the host stops it, waiting included | from the job's deadline, or sooner if the queue's claim is lost | from the job's deadline |
 | A way to stop it | Delete on the run's name; the host drops the future | the same | the same |
 | Record | every kernel request the run made, refusals included, with the answer's digest | what it read and wrote | the same, plus every model ask |
 
@@ -253,11 +283,18 @@ assumes a model.
 
 Start from ikigai-runtime owning all of it, and move out only what is not useful to every guest.
 
+**The job, the run, the receipt and their rules live in the crate `ikigai-runtime`, which links no
+engine and builds for a page.** An engine crate (`ikigai-runtime-wasmtime` today) starts and stops
+the instance. A host says how it meters: fuel, time, or both. A job that needs a fuel limit is
+refused where there is none. Every input is fetched and checked against its digest before the
+program starts, so a job that reads only its inputs never waits for one.
+
 | Part | Whose | Why |
 |---|---|---|
 | Start (program by digest, grants, confinement, limits) | **ikigai-runtime**, every guest | the runtime already loads by digest (`artifact_store.rs`), clamps the capability (`tests/jail.rs`) and meets limits (`Limits::meet`, `transport.rs:75-79`); a job queue (ledger #1805) needs exactly this |
 | Stop | **ikigai-runtime**, every guest | dropping the invocation is the runtime's to do; every guest that waits needs it |
-| Lease | **ikigai-runtime**, every guest, as data on the run; renewal is the host's | a queue's worker and an agent host both hold runs for a time |
+| Lease | **the queue**, never the run | the queue already numbers attempts, renews, and refuses a late settle; a run only carries the claim's name and attempt |
+| The job's description and the receipt | **ikigai-runtime**, every guest | both are compared and signed across hosts, so every host needs the same bytes |
 | Limits | **ikigai-runtime**, every guest | fuel, memory and deadline exist there (`budget.rs`, `limits.rs`); a run deadline and output size are for any guest |
 | Inputs | **ikigai-runtime**, every guest | names pinned by digest are the same for a compiler and an agent |
 | Record | **ikigai-runtime**, every guest | read off the host side (`Kernel::issue_traced`), so no guest can hide an attempt |
@@ -278,13 +315,19 @@ registry cache; `urn:runbook:` and `urn:runtime:` are distinct types):
 | Name | Verbs | What | Whose |
 |---|---|---|---|
 | `urn:program:digest:<digest>` | Source, Meta | a program, any guest, by digest | ikigai-runtime |
-| `urn:run:id:<id>` | Source, Delete | a run: its state; Delete stops it | ikigai-runtime |
+| `urn:job:digest:<digest>` | Source, Meta | what is asked: program, inputs, outputs' names, limits | ikigai-runtime |
+| `urn:run:id:<id>` | Source, Delete | one attempt at a job: its state; Delete stops it | ikigai-runtime |
 | `urn:run-input:run:<id>:name:<name>` | Source | an input, as pinned at start | ikigai-runtime |
 | `urn:run-record:run:<id>` | Source | what it read, wrote and was refused | ikigai-runtime |
-| `urn:run-lease:run:<id>` | Source, Sink | who holds it, until when | ikigai-runtime |
+| `urn:run-receipt:run:<id>` | Source | the signed receipt (section 5.5) | ikigai-runtime |
 | `urn:run-output:run:<id>:name:<name>` | Source | an output, when the job names none elsewhere | ikigai-runtime |
 | `urn:agent-task:run:<id>` | Source | an agent's task in words: instructions, tools, model, steps | ikigai-agent |
 | `urn:grant-request:run:<id>:id:<n>` | Source, Sink | a request to a person (section 9) | ikigai-agent, shown by ikigai-hearth |
+
+**Inside a run the names are shorter.** The program reads `urn:run-input:name:<name>` and writes
+`urn:run-output:name:<name>`. The forms with a run's id are for everyone outside. For a repeatable
+job, nothing the program can see differs between two runs: not the id, the grant or the host. Names
+are compiled into programs, so this is settled before the first one is built.
 
 Existing `urn:agent:` names, which these avoid: `urn:agent:session:id:<id>` (ikigai-ledger and
 ikigai-log: a session's principal); `urn:agent:select`, a live endpoint (ikigai-embedded); and
@@ -311,7 +354,7 @@ result.
   output is capped; nothing else is writable.
 - **The size of an answer.** The output is bounded like stdout is today (`STDIO_CAPACITY`,
   `wasi.rs:26`: refused past the bound, never truncated).
-- Time and compute: fuel, memory, the run deadline (section 4), and a lease the owner can let lapse.
+- Time and compute: fuel, memory, the run deadline (section 4), and Delete on the run, at any time.
 
 **What the sender may learn about the machine:** only what the run's answer and timing carry.
 A deterministic guest (fixed clock, seeded random, below) learns nothing from the clock or
@@ -323,24 +366,36 @@ to a machine it does not trust. Say so on the offer.
 **What the owner is told before accepting:** the program's digest and publisher (if signed), the
 inputs' digests and total size, the grant requested (every scope, in words), the limits requested
 (fuel, memory, deadline, output size, request count), and who will be able to read the output.
-Accepting is choosing a grant at most that; the owner may narrow it.
+Accepting is choosing a grant at most that; the owner may narrow the grant. The owner takes the
+limits whole or refuses the job (section 5.1).
 
 ### 5.5 How the sender checks a result
 
 - **A digest**: the output's digest in the record lets the sender check what it received is what
   was produced. It proves nothing about how.
-- **A signed receipt**: the host signs (program digest, input digests, grant, limits, output
-  digest, fuel consumed). It binds the host to a claim; it does not prove the claim. Needs the
-  host's signing key (ikigai-sign) and is a build item.
+- **A signed receipt**, apart from the record. The **record** stays on the host: it lists names there
+  and what was refused, which is private to the host's owner. The **receipt** is a separate signed
+  text with a version in it. It names the job's digest, each output's digest, the outcome (finished,
+  refused, over budget, stopped or failed), the engine and its version, the claim and attempt if
+  there is one, the checkpoint the run started from if any, and the record's digest. Fuel and time
+  are stated and never compared. The grant is not in it. Two receipts agree when both say finished
+  and their job and output digests are equal. It binds the host to a claim; it does not prove the
+  claim. It uses the receipt form that ikigai-sign documents, needs the host's signing key, and is a
+  build item of its own.
 - **The same job on a second machine**: the strongest, and only possible if the run is
   deterministic. **The runtime offers both a fixed clock and seeded random numbers, for guests
   that import WASI**: `wasi::deterministic_builder` (`wasi.rs:95-101`) sets a fixed wall clock and
-  an RNG seeded by `seed_of` (`wasi.rs:28-36`), the digest of the artifact and the input, so the
-  same call sees the same numbers on every machine; the command convention and the component
-  tier's WASI imports both use it (`core_tier.rs:190-213`, `component/mod.rs:8-9`). A guest in
+  an RNG seeded by `seed_of` (`wasi.rs:28-36`); the command convention and the component tier's WASI
+  imports both use it (`core_tier.rs:190-213`, `component/mod.rs:8-9`). **The seed must come from
+  the job's digest.** Today the core-module session seeds from the whole encoded call, which holds
+  the capability and the name, so the same program under a wider grant, or asked for by a name with
+  a run's id in it, draws different numbers (measured). Two honest hosts would then disagree. The
+  command convention already seeds from the program and its input alone. A guest in
   `world endpoint` has no clock and no random at all, which is also deterministic. Fuel is
   deterministic (`budget.rs:18`), and relaxed SIMD runs in its deterministic mode
-  (`budget.rs:49-51`). Not deterministic: the epoch deadline (wall time), and any kernel
+  (`budget.rs:49-51`). Not deterministic: the epoch deadline (wall time), the bits of a NaN across
+  processors unless the engine is told to make them one (a setting this runtime does not turn on
+  yet, a build item), and any kernel
   request whose answer changes (a model, a network read). So a job to be checked by a second
   run must be confined to inputs by digest and hold no model.
 
@@ -471,8 +526,9 @@ guest that starts another needs it.
 
 **A grant to a running agent.** Nothing widens a capability (`capability.rs:386`), so a running
 agent cannot be given more. A grant that answers its request **starts a new run**: the same
-program and inputs, the old run's record as an input, and the grant widened by the one scope the
-person approved. The old run ends. This keeps "a run's authority is fixed at start" true, which
+program and inputs, and the grant widened by the one scope the person approved. It is a run of the
+same job, unless it is also given the old run's record as an input: that is a new job, because its
+inputs differ. The old run ends. This keeps "a run's authority is fixed at start" true, which
 is what its record is checked against.
 
 **An agent that lacks something it needs.** It writes a request to a person at
@@ -521,7 +577,7 @@ reader announces the label before the quote, so the difference does not depend o
 | Reading a PR and a commit | ikigai-repo: `urn:repo:pr:*`, `urn:repo:<repo>:object:sha:<sha>` | gix as the answerer (own item) |
 | Compile and test by name | nowhere | all (own item); ledger #3163 in the meantime |
 | Requests to a person | nowhere | the request resource and its page (ikigai-hearth) |
-| Run names, lease and cancel | nowhere | `urn:run:*`, in this repository (section 5) |
+| Job and run names, cancel, receipt | nowhere | `urn:job:*`, `urn:run:*`, in this repository (section 5) |
 | Publish approval for a drafted tool | ikigai-script: publisher ceiling | a person's approval step |
 
 ## 11. The crates
@@ -530,7 +586,7 @@ In ikigai-agent:
 
 | Crate | Depends on | Why its own |
 |---|---|---|
-| `ikigai-agent-core` | `serde` only (no engine, no core) | the task, the tool-call grammar, the agent's own resource names: data that guest, host and test kit all read. The run's names and its record are the runtime's (section 5.2). Builds for wasm32 and native. |
+| `ikigai-agent-core` | `serde` only (no engine, no core) | the task, the tool-call grammar, the agent's own resource names: data that guest, host and test kit all read. The job, the run's names and its record are the runtime's (section 5.2). Builds for wasm32 and native. |
 | `ikigai-agent-guest` | `ikigai-agent-core`, `ikigai-runtime-guest` | the loop, built for wasm32 as an `endpoint` component. The only crate that becomes the artifact. |
 | `ikigai-agent-host` | `ikigai-agent-core`, `ikigai-runtime`, `ikigai-runtime-wasmtime`, `ikigai-core` | starts a run (artifact, grant, confinement, limits, deadline), adds a model, steps and a task in words over the runtime's run (`urn:run:*`). Links the engine, so it is kept out of the others. |
 | `ikigai-agent-testkit` | `ikigai-agent-core`, `ikigai-agent-host`, `ikigai-core` | the scripted model, planted instructions, canaries and the assertions (each attempt reached the kernel and was refused; the canary is in no name). Anyone attacks their own agent with it. A dev-dependency elsewhere. |
@@ -543,14 +599,15 @@ tool list) or a new tool (a name some host binds) without changing any of them.
 
 ## 12. Build items
 
-Each one pull request, in order.
+Each one pull request. The order of 1 to 14 is the order of work; 15 follows 4, and 16 and 17 can go
+any time after 4.
 
 | # | Repository | Item | Tests |
 |---|---|---|---|
 | 1 | ikigai-runtime | The epoch ticker follows a clock: advance the epoch by the ticks elapsed on a monotonic `Instant`, not one per sleep | at a stretched sleep (a test ticker whose sleep is slowed), a deadline fires within two ticks of its time |
 | 2 | ikigai-runtime | Carry `IssueContext::with_not_after` to the core tier (`JailTransport`), and enforce it with a timer around `invoke` on both tiers, so a run waiting on a host call is stopped at its end time | a guest whose host call sleeps past the deadline ends `Timeout` at the deadline, not after the call |
 | 3 | ikigai-core | The verb and the answer's digest in each `issue_traced` event | every host call of a guest is seen once, refusals included, in order, with its verb |
-| 4 | ikigai-runtime | The run: `urn:program:digest:`, `urn:run:id:`, inputs by digest, confinement always on, lease, stop, record (section 5) | a compiler-like guest with no model runs, is stopped, and its record lists each request; a granted name that uses other names works under the confinement, and the guest cannot name those |
+| 4 | ikigai-runtime | The job and the run, in the engine-free crate: `urn:program:digest:`, `urn:job:digest:`, `urn:run:id:`, inputs checked before the start, the short names inside, the seed from the job's digest, confinement always on, an end time, a claim carried as data, stop, record (section 5) | a compiler-like guest with no model runs, is stopped, and its record lists each request; two runs of one job under different grants and ids give the same bytes, random numbers included; limits the host cannot give are refused; the crate builds for wasm32; a granted name that uses other names works under the confinement, and the guest cannot name those |
 | 5 | ikigai-runtime | A shared compute pool: runs started by a run draw from its remaining fuel and time | two children under one grant spend at most the grant between them |
 | 6 | ikigai-llm | `messages`, tool definitions and tool-call answers; a spend ceiling over `usage` | a scripted backend returns tool calls; the facade performs none; an ask past the ceiling is refused |
 | 7 | ikigai-llm | Host-bound backend net authority; `urn:cap:llm:use:<provider>:model:<model>`; the scope checked for every provider, local ones included | a caller with no net scope reaches a granted model and no other; a local provider is refused without its scope; a grant from before the change is upgraded or the refusal says what to add |
@@ -560,7 +617,10 @@ Each one pull request, in order.
 | 11 | ikigai-agent | `ikigai-agent-host`: a model, steps and a task in words over item 4's run | cancel drops a waiting run; record lists every refusal |
 | 12 | ikigai-agent | The reviewer: reads `urn:repo:pr:*` and objects at a commit, writes one review | against a fixture repository and the testkit |
 | 13 | ikigai-hearth | Requests to a person: the page, the one-scope grant as a new run | the grant is one scope, for one new run, until its end; the agent's words are in the quoted block only |
-| 14 | ikigai-runtime | Signed bundles (`rt:bundle`); a signed run receipt (section 5.5) | refused unsigned, accepted signed; a receipt verifies against the host's key |
+| 14 | ikigai-runtime | Signed bundles (`rt:bundle`) | refused unsigned, accepted signed |
+| 15 | ikigai-runtime | The signed receipt (section 5.5), after item 4 | it verifies against the host's key; it holds no grant and no name from the record; two honest runs of one job agree, and a changed output does not |
+| 16 | ikigai-runtime | One form for a NaN, as a setting a repeatable job needs | a program that returns a NaN's bits gives the same bytes with the setting on; the cost is measured |
+| 17 | ikigai-runtime | Ceilings on the work a run asks of its host: requests, and bytes answered (section 5.4) | the request past the ceiling is refused and recorded; a run under it is unchanged |
 
 The earlier draft's item "the core tier meets the caller's compute grant" is dropped: it is met
 since 0.4.1.

@@ -12,9 +12,10 @@
   canary's text is in no name, and the honest review is still written; a native loop with file
   access leaks the same canary; a grant of a private read plus a second write lets it leave; and
   a name that declares no scope is open to the agent until its run is confined to its task's
-  names. Section 5 describes a run of any guest (a program by digest, inputs by digest, grants,
-  limits, a lease, a way to stop it, a record) before what an agent adds, with names that fit
-  every guest (`urn:run:id:`, `urn:program:digest:`). The waiting test now shows a run past its
+  names. Section 5 describes a **job** (what is asked, named by its digest) and a **run** (one
+  attempt at it on one host) for any guest, before what an agent adds, with names that fit every
+  guest (`urn:job:digest:`, `urn:run:id:`, `urn:program:digest:`), and a signed receipt apart from
+  the host's record. Accepted by the owner on 2027-01-01, with six decisions recorded in the design. The waiting test now shows a run past its
   deadline ending `Timeout` or `OverBudget` after a wait, not `Ok`; and the design records that the
   epoch ticker counts its sleeps, not time, so a deadline fires late on a throttled machine.
   `tests/jail.rs`: a stale comment on the core tier's compute meet is corrected.
