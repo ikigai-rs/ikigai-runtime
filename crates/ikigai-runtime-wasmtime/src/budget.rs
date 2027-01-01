@@ -10,8 +10,10 @@ use ikigai_core::Error;
 use ikigai_runtime::{Consumed, EngineError, Limits, Provenance};
 use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 
-/// The epoch cadence: one tick represents one millisecond of elapsed time (R1 measured 10 ms
-/// ticks; 1 ms is used here for test responsiveness). Delayed wakes catch up with bounded work.
+/// How often the ticker wakes and advances the engine's epoch (R1 measured 10 ms ticks; 1 ms is
+/// used here for test responsiveness). A tick does not measure time: a sleep may take far longer
+/// on a throttled machine. It only makes each store with a deadline look at its own clock
+/// ([`apply_budget`]), so a late wake ends every overdue guest at once.
 pub(crate) const TICK: Duration = Duration::from_millis(1);
 
 // Instant is monotonic but does not promise to count system suspend. On Linux and macOS,
@@ -152,24 +154,9 @@ impl EpochTicker {
         let engine = engine.clone();
         let flag = stop.clone();
         let handle = std::thread::spawn(move || {
-            let clock = RunClock::now();
-            let mut last = Duration::ZERO;
             while !flag.load(Ordering::Relaxed) {
                 std::thread::sleep(sleep);
-                let now = clock.elapsed();
-                let elapsed = now.saturating_sub(last);
-                let ticks = elapsed.as_nanos() / TICK.as_nanos();
-                // Wasmtime only offers single-step increments. Discard excess debt after a
-                // long suspension: the store's clock check still expires every overdue guest.
-                // 1024 limits catch-up to 1024 atomic increments per wake, even after years.
-                let steps = ticks.min(1024) as u64;
-                if steps != 0 {
-                    let remainder = elapsed.as_nanos() % TICK.as_nanos();
-                    last = now - Duration::from_nanos(remainder as u64);
-                    for _ in 0..steps {
-                        engine.increment_epoch();
-                    }
-                }
+                engine.increment_epoch();
             }
         });
         EpochTicker {
@@ -208,9 +195,8 @@ pub(crate) fn apply_budget<T>(store: &mut Store<T>, limits: &Limits, metering: M
     if metering == Metering::FuelAndEpoch {
         let _ = store.set_fuel(limits.fuel.unwrap_or(u64::MAX));
     }
-    // A catch-up burst may cover time before this store started, and a capped burst may
-    // omit time after a long suspension. Check the store's own clock on every epoch instead
-    // of treating the shared epoch as an exact clock for this particular run.
+    // The shared epoch counts the ticker's wakes, not time. At every tick the store checks its
+    // own clock: it ends when its time is up, and otherwise asks to be called at the next tick.
     if let Some(deadline) = limits.deadline {
         let started = RunClock::now();
         store.epoch_deadline_callback(move |_| {
@@ -222,6 +208,8 @@ pub(crate) fn apply_budget<T>(store: &mut Store<T>, limits: &Limits, metering: M
         });
         store.set_epoch_deadline(1);
     } else {
+        // Epoch interruption is enabled engine-wide, and a store's default deadline is the current
+        // epoch, so a store that sets none would trap at once. Only fuel governs this run.
         store.set_epoch_deadline(u64::MAX);
     }
 }
@@ -298,12 +286,14 @@ mod ticker_tests {
         assert!(clock.elapsed() >= Duration::from_secs(2));
     }
 
+    // A sleep 50 times as long as a tick: a ticker that counted its sleeps as milliseconds would
+    // end this guest after 15 seconds. The upper bound is loose, so a busy machine passes.
     #[test]
     fn stretched_ticker_ends_spinning_guest_on_time() {
         let limits = Limits::deadline(ikigai_runtime::Deadline::host(Duration::from_millis(300)));
         let engine = engine_for(&limits, Metering::EpochOnly).unwrap();
         let module = Module::new(&engine, "(module (func (export \"spin\") (loop br 0)))").unwrap();
-        let _ticker = EpochTicker::start_with_sleep(&engine, Duration::from_micros(1500));
+        let _ticker = EpochTicker::start_with_sleep(&engine, Duration::from_millis(50));
         let mut store = Store::new(&engine, ());
         let instance = Instance::new(&mut store, &module, &[]).unwrap();
         let spin = instance
@@ -319,7 +309,7 @@ mod ticker_tests {
             "deadline fired early: {elapsed:?}"
         );
         assert!(
-            elapsed <= Duration::from_millis(302),
+            elapsed <= Duration::from_secs(3),
             "deadline fired after {elapsed:?}"
         );
     }
@@ -358,7 +348,8 @@ mod ticker_tests {
             .unwrap();
             let _ticker = EpochTicker::start_with_sleep(&engine, sleep);
             if sleep == Duration::from_millis(350) {
-                // The next wake carries more epoch debt than the new guest's budget.
+                // The ticker wakes once, early in this guest's run, after a sleep longer than
+                // the guest's whole deadline.
                 std::thread::sleep(Duration::from_millis(300));
             }
             let mut store = Store::new(&engine, ());
@@ -374,23 +365,5 @@ mod ticker_tests {
             run.call(&mut store, ())
                 .expect("guest finishing inside its deadline");
         }
-    }
-
-    #[test]
-    fn suspension_longer_than_catchup_cap_still_expires_guest() {
-        let limits = Limits::deadline(ikigai_runtime::Deadline::host(Duration::from_millis(1050)));
-        let engine = engine_for(&limits, Metering::EpochOnly).unwrap();
-        let module = Module::new(&engine, "(module (func (export \"spin\") (loop br 0)))").unwrap();
-        let _ticker = EpochTicker::start_with_sleep(&engine, Duration::from_millis(1100));
-        let mut store = Store::new(&engine, ());
-        let instance = Instance::new(&mut store, &module, &[]).unwrap();
-        let spin = instance
-            .get_typed_func::<(), ()>(&mut store, "spin")
-            .unwrap();
-        let started = Instant::now();
-        apply_budget(&mut store, &limits, Metering::EpochOnly);
-        let err = spin.call(&mut store, ()).unwrap_err();
-        assert!(matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)));
-        assert!(started.elapsed() < Duration::from_millis(1700));
     }
 }
