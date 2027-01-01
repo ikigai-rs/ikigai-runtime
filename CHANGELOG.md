@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A deadline is on time on a slowed machine** (ledger #5707). The ticker counted its sleeps as
+  milliseconds, so a stretched sleep made every deadline late. Now each store with a deadline
+  checks its own monotonic clock at every tick, and ends at the first tick after its time. On
+  Linux and macOS the clock also counts the time a machine sleeps, so a run that is past its
+  deadline ends when the machine wakes; elsewhere it follows `Instant`. A guest that waits inside
+  a host call is not interrupted there, as before. Upgrade: no API changes.
+
 - **Design spike: an agent that runs as a WebAssembly guest** (ledger #5629).
   `docs/design/agent-guest.md` designs an agent that holds only what its task is granted: its
   loop, its tools as its grant, the model as a grant, waiting (with a measurement), starting a run,
