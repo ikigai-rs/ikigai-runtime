@@ -4,16 +4,54 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ikigai_core::Error;
 use ikigai_runtime::{Consumed, EngineError, Limits, Provenance};
-use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
+use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 
-/// The epoch cadence: the engine's epoch is incremented every millisecond, so an epoch deadline
-/// of `n` ticks is `n` milliseconds (R1 measured 10 ms ticks; 1 ms is used here for test
-/// responsiveness).
+/// The epoch cadence: one tick represents one millisecond of elapsed time (R1 measured 10 ms
+/// ticks; 1 ms is used here for test responsiveness). Delayed wakes catch up with bounded work.
 pub(crate) const TICK: Duration = Duration::from_millis(1);
+
+// Instant is monotonic but does not promise to count system suspend. On Linux and macOS,
+// supplement it with a monotonic clock that includes suspend, so a sleeping machine cannot
+// preserve a guest's expired deadline. Other platforms retain Instant's platform semantics.
+struct RunClock {
+    instant: Instant,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    continuous: Duration,
+}
+
+impl RunClock {
+    fn now() -> Self {
+        // Sample the suspend-aware clock first: suspend between these reads must count.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let continuous = continuous_time();
+        Self {
+            instant: Instant::now(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            continuous,
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        let elapsed = self.instant.elapsed();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let elapsed = elapsed.max(continuous_time().saturating_sub(self.continuous));
+        elapsed
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn continuous_time() -> Duration {
+    #[cfg(target_os = "linux")]
+    let clock = rustix::time::ClockId::Boottime;
+    #[cfg(target_os = "macos")]
+    let clock = rustix::time::ClockId::Monotonic;
+    let now = rustix::time::clock_gettime(clock);
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
 
 /// How an engine meters a run (R-D10). Fuel is a deterministic cost and the default; R1 and the
 /// Config docs put it at up to 2-3× the run time of an epoch-only engine, so a host whose runs
@@ -106,13 +144,32 @@ pub(crate) struct EpochTicker {
 
 impl EpochTicker {
     pub(crate) fn start(engine: &Engine) -> Self {
+        Self::start_with_sleep(engine, TICK)
+    }
+
+    fn start_with_sleep(engine: &Engine, sleep: Duration) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let engine = engine.clone();
         let flag = stop.clone();
         let handle = std::thread::spawn(move || {
+            let clock = RunClock::now();
+            let mut last = Duration::ZERO;
             while !flag.load(Ordering::Relaxed) {
-                std::thread::sleep(TICK);
-                engine.increment_epoch();
+                std::thread::sleep(sleep);
+                let now = clock.elapsed();
+                let elapsed = now.saturating_sub(last);
+                let ticks = elapsed.as_nanos() / TICK.as_nanos();
+                // Wasmtime only offers single-step increments. Discard excess debt after a
+                // long suspension: the store's clock check still expires every overdue guest.
+                // 1024 limits catch-up to 1024 atomic increments per wake, even after years.
+                let steps = ticks.min(1024) as u64;
+                if steps != 0 {
+                    let remainder = elapsed.as_nanos() % TICK.as_nanos();
+                    last = now - Duration::from_nanos(remainder as u64);
+                    for _ in 0..steps {
+                        engine.increment_epoch();
+                    }
+                }
             }
         });
         EpochTicker {
@@ -151,14 +208,22 @@ pub(crate) fn apply_budget<T>(store: &mut Store<T>, limits: &Limits, metering: M
     if metering == Metering::FuelAndEpoch {
         let _ = store.set_fuel(limits.fuel.unwrap_or(u64::MAX));
     }
-    // Epoch interruption is enabled engine-wide, so a store that sets NO deadline would otherwise
-    // trap immediately (its default deadline is the current epoch). Set it far out when there is
-    // no deadline, so only fuel governs the run.
-    let ticks = match limits.deadline {
-        Some(deadline) => (deadline.after.as_millis() as u64).max(1),
-        None => u64::MAX,
-    };
-    store.set_epoch_deadline(ticks);
+    // A catch-up burst may cover time before this store started, and a capped burst may
+    // omit time after a long suspension. Check the store's own clock on every epoch instead
+    // of treating the shared epoch as an exact clock for this particular run.
+    if let Some(deadline) = limits.deadline {
+        let started = RunClock::now();
+        store.epoch_deadline_callback(move |_| {
+            if started.elapsed() >= deadline.after {
+                Err(Trap::Interrupt.into())
+            } else {
+                Ok(UpdateDeadline::Continue(1))
+            }
+        });
+        store.set_epoch_deadline(1);
+    } else {
+        store.set_epoch_deadline(u64::MAX);
+    }
 }
 
 /// The fuel a run consumed, given the fuel it started with; wall time is filled by the caller.
@@ -218,4 +283,114 @@ impl std::error::Error for HostRefusal {}
 /// Build a `wasmtime::Error` from any `Display` message.
 pub(crate) fn werr(message: impl std::fmt::Display) -> wasmtime::Error {
     wasmtime::Error::msg(message.to_string())
+}
+
+#[cfg(test)]
+mod ticker_tests {
+    use super::*;
+    use wasmtime::{Func, Instance, Module};
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn continuous_clock_counts_simulated_system_suspend() {
+        let mut clock = RunClock::now();
+        clock.continuous = clock.continuous.saturating_sub(Duration::from_secs(2));
+        assert!(clock.elapsed() >= Duration::from_secs(2));
+    }
+
+    #[test]
+    fn stretched_ticker_ends_spinning_guest_on_time() {
+        let limits = Limits::deadline(ikigai_runtime::Deadline::host(Duration::from_millis(300)));
+        let engine = engine_for(&limits, Metering::EpochOnly).unwrap();
+        let module = Module::new(&engine, "(module (func (export \"spin\") (loop br 0)))").unwrap();
+        let _ticker = EpochTicker::start_with_sleep(&engine, Duration::from_micros(1500));
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let spin = instance
+            .get_typed_func::<(), ()>(&mut store, "spin")
+            .unwrap();
+        let started = Instant::now();
+        apply_budget(&mut store, &limits, Metering::EpochOnly);
+        let err = spin.call(&mut store, ()).unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)));
+        assert!(
+            elapsed >= Duration::from_millis(300),
+            "deadline fired early: {elapsed:?}"
+        );
+        assert!(
+            elapsed <= Duration::from_millis(302),
+            "deadline fired after {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn fractional_tick_deadline_does_not_fire_early() {
+        let deadline = Duration::from_micros(20_500);
+        let limits = Limits::deadline(ikigai_runtime::Deadline::host(deadline));
+        let engine = engine_for(&limits, Metering::EpochOnly).unwrap();
+        let module = Module::new(&engine, "(module (func (export \"spin\") (loop br 0)))").unwrap();
+        let _ticker = EpochTicker::start_with_sleep(&engine, TICK);
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let spin = instance
+            .get_typed_func::<(), ()>(&mut store, "spin")
+            .unwrap();
+        let started = Instant::now();
+        apply_budget(&mut store, &limits, Metering::EpochOnly);
+        let err = spin.call(&mut store, ()).unwrap_err();
+        assert!(matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)));
+        assert!(started.elapsed() >= deadline);
+    }
+
+    #[test]
+    fn guest_finishing_before_deadline_survives_normal_and_stretched_sleep() {
+        for sleep in [TICK, Duration::from_millis(50), Duration::from_millis(350)] {
+            let limits =
+                Limits::deadline(ikigai_runtime::Deadline::host(Duration::from_millis(300)));
+            let engine = engine_for(&limits, Metering::EpochOnly).unwrap();
+            let module = Module::new(
+                &engine,
+                r#"(module
+                (import "host" "done" (func $done (result i32)))
+                (func (export "run") (loop $again call $done i32.eqz br_if $again)))"#,
+            )
+            .unwrap();
+            let _ticker = EpochTicker::start_with_sleep(&engine, sleep);
+            if sleep == Duration::from_millis(350) {
+                // The next wake carries more epoch debt than the new guest's budget.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let mut store = Store::new(&engine, ());
+            let began = Instant::now();
+            let done = Func::wrap(&mut store, move || -> i32 {
+                i32::from(began.elapsed() >= Duration::from_millis(100))
+            });
+            let instance = Instance::new(&mut store, &module, &[done.into()]).unwrap();
+            let run = instance
+                .get_typed_func::<(), ()>(&mut store, "run")
+                .unwrap();
+            apply_budget(&mut store, &limits, Metering::EpochOnly);
+            run.call(&mut store, ())
+                .expect("guest finishing inside its deadline");
+        }
+    }
+
+    #[test]
+    fn suspension_longer_than_catchup_cap_still_expires_guest() {
+        let limits = Limits::deadline(ikigai_runtime::Deadline::host(Duration::from_millis(1050)));
+        let engine = engine_for(&limits, Metering::EpochOnly).unwrap();
+        let module = Module::new(&engine, "(module (func (export \"spin\") (loop br 0)))").unwrap();
+        let _ticker = EpochTicker::start_with_sleep(&engine, Duration::from_millis(1100));
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let spin = instance
+            .get_typed_func::<(), ()>(&mut store, "spin")
+            .unwrap();
+        let started = Instant::now();
+        apply_budget(&mut store, &limits, Metering::EpochOnly);
+        let err = spin.call(&mut store, ()).unwrap_err();
+        assert!(matches!(err.downcast_ref::<Trap>(), Some(Trap::Interrupt)));
+        assert!(started.elapsed() < Duration::from_millis(1700));
+    }
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Epoch deadlines follow elapsed time** (ledger #5707). The ticker catches up after a
+  delayed wake, with bounded work after a long suspension. Each store checks its own monotonic
+  deadline so a catch-up burst cannot interrupt a new guest early. Linux and macOS also count
+  system suspend; other platforms follow the platform semantics of `Instant`. The ticker cannot
+  interrupt a guest while it is waiting in a host call. Upgrade: no API changes.
+
 - **Design spike: an agent that runs as a WebAssembly guest** (ledger #5629).
   `docs/design/agent-guest.md` designs an agent that holds only what its task is granted: its
   loop, its tools as its grant, the model as a grant, waiting (with a measurement), starting a run,
