@@ -1174,6 +1174,14 @@ impl AppSlot {
         digest: &ArtifactDigest,
     ) -> std::result::Result<ReplaceReport, ReplaceError> {
         let _one_at_a_time = self.replacing.lock().await;
+        self.replace_locked(digest).await
+    }
+
+    // The caller holds `replacing` through the swap and any associated kernel cuts.
+    async fn replace_locked(
+        &self,
+        digest: &ArtifactDigest,
+    ) -> std::result::Result<ReplaceReport, ReplaceError> {
         let from = self.digest();
         let moving = &from != digest;
         let started = Instant::now();
@@ -1198,15 +1206,20 @@ impl AppSlot {
         })
     }
 
-    /// [`replace`](Self::replace), then cut every answer `kernel` cached from the old artifact,
-    /// and tell it the bindings changed, so its list of actions names the new artifact's.
+    /// [`replace`](Self::replace), then cut answers cached from the old artifact and answers
+    /// that depended on a newly served name being missing. Tell the kernel its bindings changed,
+    /// so its list of actions names the new artifact's.
     pub async fn replace_and_cut(
         &self,
         digest: &ArtifactDigest,
         kernel: &Kernel,
     ) -> std::result::Result<ReplaceReport, ReplaceError> {
-        let report = self.replace(digest).await?;
+        let _one_at_a_time = self.replacing.lock().await;
+        let report = self.replace_locked(digest).await?;
         kernel.cut(self.thread());
+        for urn in self.mounted().space.urns() {
+            kernel.cut(urn);
+        }
         kernel.bindings_changed();
         Ok(report)
     }
