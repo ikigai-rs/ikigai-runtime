@@ -14,7 +14,8 @@ WASI rustc cannot run one. Come back when both of these hold:
 1. We have a rustc of at least our floor built for `wasm32-wasip1-threads`, by us or from a
    release that states its version.
 2. rustc can run procedural macros that are themselves WebAssembly (MCP 1017, tracking issue
-   rust-lang/rust#160389). Today that is only partly built.
+   rust-lang/rust#160389). Today that is only partly merged, and a fuller draft is open
+   (section 4).
 
 Letting a guest start threads is a separate decision. This compiler needs it (see 1 below), and
 it should be made on its own terms first.
@@ -140,7 +141,9 @@ here.
 ### 4. Procedural macros
 
 This list covers our workspace and the ikigai crates it depends on. It was computed from
-`cargo metadata --filter-platform wasm32-wasip1` over normal and build dependencies.
+`cargo metadata --filter-platform wasm32-wasip1` over normal and build dependencies. The two
+counts leave out the macros themselves and the crates that only a macro needs (such as `syn`),
+because those build for the machine that runs the compiler.
 
 | Crate | Direct deps | Crates below it | Procedural macros it needs | Crates with a build script | What it would need |
 |---|---|---|---|---|---|
@@ -176,17 +179,24 @@ rust-lang/rust#160981, "Partially support building and locating wasm proc-macros
   came in #160854).
 
 In its own words, it "doesn't implement crate metadata support for wasip2 or the proc-macro ABI".
-The tracking issue, rust-lang/rust#160389, is open and marked unimplemented. Neither page says how
-rustc would run a wasm macro, for example with an embedded runtime.
+The tracking issue, rust-lang/rust#160389, is open and marked unimplemented.
+
+A fuller draft is open: rust-lang/rust#157590, "Implement support for proc macros on
+wasm32-wasip2", last updated 2026-12-27. Its author says that it passes the tests on two systems.
+It describes the macro interface in a WIT file and runs each macro under wasmtime, inside rustc.
+It lists what is left before it could merge: how to test it, the doubled interface, and how
+deterministic and how confined a macro is. This is the change to watch.
 
 So this compiler could not use it for two reasons:
 
 - It is rustc 1.83, which is older than the pull request.
-- Running a wasm macro is not written yet.
+- Running a wasm macro is in that draft only, and the draft embeds wasmtime in rustc. A rustc that
+  is itself a guest has no way to run an embedded engine that compiles to native code.
 
 If rustc gains that, the natural shape for us is that rustc, itself a guest, calls back to the
 host to run each macro as another guest. That is a host function we would define. It would not
-be a second runtime inside the compiler.
+be a second runtime inside the compiler. So even after that draft merges we would carry a change
+to rustc of our own. The WIT file would give that change its interface.
 
 ### 5. Every file it reads
 
