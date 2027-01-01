@@ -69,11 +69,35 @@ pub enum Metering {
     EpochOnly,
 }
 
+/// What bits a NaN leaves (design section 5.5). A float operation whose answer is "not a number"
+/// may leave a different sign and payload on different processors (x86 and Arm differ), and a
+/// program can read those bits back with `reinterpret`, so two honest hosts can return different
+/// bytes for one job. A job that a second machine must repeat asks for [`NanForm::Canonical`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NanForm {
+    /// What the processor leaves: wasmtime's default, and the cheapest.
+    #[default]
+    AsComputed,
+    /// One form for every NaN an `f32`, `f64` or `v128` float operation makes: wasmtime's
+    /// `cranelift_nan_canonicalization`, which checks and rewrites each result. A program
+    /// compiled with it is cached apart from one compiled without it (see `compat_hash`).
+    Canonical,
+}
+
 /// Build a wasmtime engine for `ceiling` and `metering`. **There is no silent unlimited
 /// default**: an unbounded ceiling is refused here, so the runtime "refuses to start" (R-D10,
 /// J2's rule); an epoch-only engine also needs a ceiling bound it can enforce (a deadline or a
 /// memory ceiling), since it cannot enforce fuel.
 pub(crate) fn engine_for(ceiling: &Limits, metering: Metering) -> Result<Engine, EngineError> {
+    engine_with(ceiling, metering, NanForm::AsComputed)
+}
+
+/// [`engine_for`] with an explicit [`NanForm`].
+pub(crate) fn engine_with(
+    ceiling: &Limits,
+    metering: Metering,
+    nans: NanForm,
+) -> Result<Engine, EngineError> {
     if !ceiling.is_bounded() {
         return Err(EngineError::Unbounded);
     }
@@ -89,6 +113,7 @@ pub(crate) fn engine_for(ceiling: &Limits, metering: Metering) -> Result<Engine,
     // Relaxed SIMD only in its deterministic mode, so a result never depends on the host and
     // caching stays sound (R-D12).
     config.relaxed_simd_deterministic(true);
+    config.cranelift_nan_canonicalization(nans == NanForm::Canonical);
     if let Some(stack) = ceiling.max_wasm_stack {
         config.max_wasm_stack(stack);
     }

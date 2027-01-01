@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **One form for a NaN, for jobs that must repeat** (ledger #5721, design section 5.5). A float
+  operation that gives "not a number" leaves the processor's own sign and payload, and a program
+  can return those bits, so two honest hosts may disagree. `NanForm::Canonical`, set with
+  `WasmtimeCoreEngine::with_nan_form`, turns on wasmtime's `cranelift_nan_canonicalization`:
+  every NaN an `f32`, `f64` or `v128` float operation makes is then the one quiet NaN, on any
+  processor. `WasmtimeCoreEngine::nan_form` says which form an engine gives, so a host can refuse
+  a job that needs it; there is no job type yet to say so. A compiled form is kept apart by the
+  setting: wasmtime already hashes it, and the compiled cache's key also names it. The default
+  (`NanForm::AsComputed`) is unchanged, and so are the keys of entries already on disk. Measured on
+  Apple silicon: a loop of only floating point runs 2.7 times as long, one with none runs the
+  same (`measurements/nan-canonicalization-macos.txt`). The component tier does not offer it yet.
+  Upgrade: no API is removed.
+
 - **Design: peel-off work** (ledger #2121). `docs/design/peel-off-work.md`: a small piece of
   computation that an agent writes, runs and keeps for the next one is an ordinary job, kept as a
   script. Accepted by the owner on 2027-01-01, with six decisions. No code changes.

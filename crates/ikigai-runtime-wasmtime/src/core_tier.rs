@@ -20,8 +20,8 @@ use ikigai_runtime::{
 use wasmtime::{Caller, Engine, Extern, Instance, Linker, Module, ResourceLimiter, Store, Val};
 
 use crate::budget::{
-    apply_budget, check_metering, consumed_of, engine_for, trap_to_error, werr, EpochTicker,
-    MemLimiter, Metering,
+    apply_budget, check_metering, consumed_of, engine_with, trap_to_error, werr, EpochTicker,
+    MemLimiter, Metering, NanForm,
 };
 use crate::compiled_cache::{CacheOutcome, CompiledCache, Origin};
 use crate::wasi::{BoundedCapture, SessionStdio, SESSION_STDIO_CAPACITY};
@@ -70,6 +70,7 @@ pub struct WasmtimeCoreEngine {
     engine: Engine,
     ceiling: Limits,
     metering: Metering,
+    nans: NanForm,
     _ticker: EpochTicker,
     disk: Option<CompiledCache>,
     session_stdio: Option<SessionStdioSink>,
@@ -87,12 +88,25 @@ impl WasmtimeCoreEngine {
     /// Build the engine with an explicit [`Metering`]: an epoch-only engine skips fuel's cost
     /// and refuses any run that asks for a fuel budget.
     pub fn with_metering(ceiling: Limits, metering: Metering) -> Result<Self, EngineError> {
-        let engine = engine_for(&ceiling, metering)?;
+        Self::with_nan_form(ceiling, metering, NanForm::AsComputed)
+    }
+
+    /// Build the engine with an explicit [`NanForm`] as well: [`NanForm::Canonical`] for the
+    /// jobs a second machine must repeat (design section 5.5). There is no job type yet; when
+    /// there is, a job that needs one form says so, and the host compares that with
+    /// [`WasmtimeCoreEngine::nan_form`] and refuses the job rather than run it on this engine.
+    pub fn with_nan_form(
+        ceiling: Limits,
+        metering: Metering,
+        nans: NanForm,
+    ) -> Result<Self, EngineError> {
+        let engine = engine_with(&ceiling, metering, nans)?;
         let ticker = EpochTicker::start(&engine);
         Ok(WasmtimeCoreEngine {
             engine,
             ceiling,
             metering,
+            nans,
             _ticker: ticker,
             disk: None,
             session_stdio: None,
@@ -145,7 +159,12 @@ impl WasmtimeCoreEngine {
 
     /// The engine-compatibility hash a compiled form is keyed by (R-D7), as a stable string.
     pub fn compat_hash(&self) -> EngineCompatHash {
-        crate::compat_hash(&self.engine)
+        crate::compat_hash_with(&self.engine, self.nans)
+    }
+
+    /// What bits a NaN leaves on this engine.
+    pub fn nan_form(&self) -> NanForm {
+        self.nans
     }
 
     fn effective(&self, limits: &Limits) -> Limits {

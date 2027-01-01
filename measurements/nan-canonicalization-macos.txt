@@ -1,0 +1,16 @@
+# NaN canonicalization cost (ledger #5721)
+# cargo test -p ikigai-runtime-wasmtime --release --test nan_form -- --ignored --nocapture
+# 2027-01-01, macOS arm64 (Apple silicon), rustc 1.100.1 (20ddd0171 2026-11-25), wasmtime 50.0.4
+# float only: f64 mul, div, add and sqrt per iteration; integer only: an i64 mul/add/shift/xor hash
+FuelAndEpoch, float only, AsComputed: median 140.036042ms over 7 runs of 50000000 iterations
+FuelAndEpoch, float only, Canonical: median 377.559125ms over 7 runs of 50000000 iterations
+FuelAndEpoch, float only: Canonical / AsComputed = 2.696
+FuelAndEpoch, integer only, AsComputed: median 60.124042ms over 7 runs of 50000000 iterations
+FuelAndEpoch, integer only, Canonical: median 58.316458ms over 7 runs of 50000000 iterations
+FuelAndEpoch, integer only: Canonical / AsComputed = 0.970
+EpochOnly, float only, AsComputed: median 139.353208ms over 7 runs of 50000000 iterations
+EpochOnly, float only, Canonical: median 372.67225ms over 7 runs of 50000000 iterations
+EpochOnly, float only: Canonical / AsComputed = 2.674
+EpochOnly, integer only, AsComputed: median 58.317417ms over 7 runs of 50000000 iterations
+EpochOnly, integer only, Canonical: median 58.296166ms over 7 runs of 50000000 iterations
+EpochOnly, integer only: Canonical / AsComputed = 1.000

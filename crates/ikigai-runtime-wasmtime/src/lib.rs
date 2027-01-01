@@ -39,7 +39,7 @@ pub use artifact_store::{
     ReplaceError, ReplaceReport, ReplaceStep, Threaded, ARTIFACT_PATTERN, ARTIFACT_READ,
     ARTIFACT_SET, ARTIFACT_WRITE, CONTENT_ARG, DEFAULT_MAX_ARTIFACT_BYTES,
 };
-pub use budget::Metering;
+pub use budget::{Metering, NanForm};
 pub use compiled_cache::{CacheOutcome, CompiledCache, Origin};
 pub use core_tier::{detect_convention, Compiled, SessionStdioSink, WasmtimeCoreEngine};
 pub use ikigai_runtime::engine::Invoked;
@@ -58,13 +58,26 @@ pub(crate) const WASMTIME_LINE: &str = "50";
 /// compiled files under the old name (`{cache}/wasmtime-50-{16 hex}/`) are misses, recompiled
 /// under the new one, and never read again. They are not removed automatically: a host may
 /// delete those directories at any time.
+///
+/// [`compat_hash_with`] keys an engine with [`NanForm::Canonical`]: it also folds in
+/// `nan canonical`, so the key states the setting itself rather than rely only on wasmtime
+/// hashing its compiler flags (which it does: `enable_nan_canonicalization` is one of them).
+/// [`NanForm::AsComputed`] adds nothing, so the keys of entries already on disk do not change.
 pub(crate) fn compat_hash(engine: &wasmtime::Engine) -> EngineCompatHash {
+    compat_hash_with(engine, NanForm::AsComputed)
+}
+
+/// [`compat_hash`] for an engine built with `nans`.
+pub(crate) fn compat_hash_with(engine: &wasmtime::Engine, nans: NanForm) -> EngineCompatHash {
     use std::hash::Hash;
     let mut hasher = Blake3Hasher(blake3::Hasher::new());
     hasher.0.update(b"ikigai-runtime compat v2\0wasmtime ");
     hasher.0.update(WASMTIME_LINE.as_bytes());
     hasher.0.update(b"\0");
     engine.precompile_compatibility_hash().hash(&mut hasher);
+    if nans == NanForm::Canonical {
+        hasher.0.update(b"\0nan canonical");
+    }
     EngineCompatHash::new(format!(
         "wasmtime-{WASMTIME_LINE}-b3-{}",
         &hasher.0.finalize().to_hex()[..32]
@@ -83,5 +96,23 @@ impl std::hash::Hasher for Blake3Hasher {
     fn finish(&self) -> u64 {
         let digest = self.0.finalize();
         u64::from_le_bytes(digest.as_bytes()[..8].try_into().expect("eight bytes"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ikigai_runtime::Limits;
+
+    /// wasmtime's own compatibility hash already differs between the two settings (it hashes
+    /// `enable_nan_canonicalization` with the other compiler flags), so a compiled form is kept
+    /// apart even before `compat_hash` adds the setting by name.
+    #[test]
+    fn wasmtime_hashes_the_nan_setting_itself() {
+        let build =
+            |nans| budget::engine_with(&Limits::fuel(1), Metering::FuelAndEpoch, nans).unwrap();
+        let (on, off) = (build(NanForm::Canonical), build(NanForm::AsComputed));
+        assert_ne!(compat_hash(&on), compat_hash(&off));
+        assert_ne!(compat_hash_with(&on, NanForm::Canonical), compat_hash(&off));
     }
 }
