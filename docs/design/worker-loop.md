@@ -8,9 +8,10 @@ the claim of [agent-guest.md](agent-guest.md), sections 5.1 to 5.5, and the peel
 published in the local registry cache (`src/tuplespace.rs`, `src/config.rs`); and
 `tools/worker.py` of [ikigai-gonk-starter](https://github.com/ikigai-rs/ikigai-gonk-starter) at
 `6d94f0181e57ca60e541b9ec61e0ebae598f1f55`. **What I measured:** nothing. Every claim below is
-from reading source. Not checked: the largest tuple intray accepts, whether a `take` accepts a
-`match=` template as `rd` does, and how fast a process in another account can be seen on each
-operating system. Each is named again where it matters.
+from reading source. Not checked: the largest tuple intray accepts, and how fast a process in
+another account can be seen on each operating system. The dispatcher checked three claims against
+ikigai-layers 0.14.4 on review and corrected them: a `take` names one tuple, a tuple's name is
+never used twice, and no dead letter exists.
 
 **Settled before this design** (the owner, 2027-01-01): the loop has its own account; it has its
 own limits and gives way to a working agent; our own jobs first, others' after the signed receipt
@@ -21,8 +22,8 @@ never merges, publishes or gives out a permission.
 
 Today each coding agent has a loop (`worker.py run`) in an account that has a shell and tokens.
 Beside them goes one more process, the **runtime loop**, in an account of its own that holds no
-token for a code host and no login shell. It starts `ikigai-runtime` in-process, takes jobs, runs
-each as a run, and settles the claim. Three kinds of work reach it: an agent guest (from the work
+token for a code host and no login shell. It takes jobs, starts each as a run in a child process
+of its own that holds `ikigai-runtime`, and settles the claim. Three kinds of work reach it: an agent guest (from the work
 ledger, needs a model), a peel-off piece (from an agent, no model), and somebody else's job (from
 a job queue, no model; waits for rule 3).
 
@@ -39,7 +40,7 @@ a job queue, no model; waits for rule 3).
 4. **A machine says** its engines, its limits, whether a model is granted to it, and free capacity
    in coarse steps. Never its owner, accounts, hostname, location, or when a person is present.
 5. **Giving way:** two local signals, a busy file from each agent loop and the operating system's
-   idle time; the loop checks every 2 seconds and drops the run within one epoch tick. The run is
+   idle time; the loop checks every 2 seconds and ends the run's child process. The run is
    stopped, not paused, and its tuple goes back without counting an attempt.
 6. **The record and the page** show totals and the current run's job digest and state; a person
    stops a run with Delete on `urn:run:id:<id>` and turns the loop off with a stop file.
@@ -62,7 +63,10 @@ layer (`config.rs`, `ResultCheck`). Tuples are sealed at rest and carry who drop
 |---|---|---|
 | An attempt cap: past `attempts_max`, a lapse moves the tuple to a dead letter, not back | a job that ends the loop every time would be taken forever (section 7) | 1 |
 | A give-way release: the taker returns the tuple before its lease ends, counting no attempt | a run stopped for an agent is not the job's fault; today the loop can only let it lapse | 1 |
-| A take by template (`take match=`), if it is not there; I checked `rd match=` only | a machine takes only jobs whose engine and limits it can give | 1 |
+
+**Choosing a job this machine can run.** A `take` names one tuple. So the loop reads with
+`rd match=`, a template of its engine and limits, in a layer defined with `match = true`, and takes
+one of the tuples it was given. If another loop took it first, it tries the next.
 
 **A tuple is small.** It holds the job's digest, the total bytes of its inputs, the limits it
 needs (fuel or time metering, memory, deadline, output size), its engine, whether it needs a
@@ -117,8 +121,9 @@ agent guest runs today's way, once the `ikigai-runtime agent` command exists (it
 
 ## 4. What a machine says it can do
 
-An **offer** is a small tuple the loop writes to its own layer, replaced whole when it changes,
-and read by whoever places jobs:
+An **offer** is a small tuple the loop writes to its own layer, and is read by whoever sends jobs.
+A tuple's name is never used twice, so a change is a take of the old offer and a new one under a
+new name. Nothing in the loop needs an offer: a loop takes only what it can run (section 1).
 
 | Field | Example | Why |
 |---|---|---|
@@ -147,10 +152,10 @@ every 10 minutes and only changes in steps, so a reader cannot rebuild a person'
   logind's idle hint on Linux), compared with a threshold the owner sets (default 5 minutes).
   Only the comparison is used; the value is not kept.
 
-**How fast it stops:** the loop drops the run's future at once. A guest that computes stops at
-the next epoch tick (milliseconds); one waiting in a host call stops when agent-guest.md's item 2
-(a timer around `invoke`) lands, and until then at the end of that call. Target: under one second
-from signal to a dropped store, to be measured (item 10).
+**How fast it stops:** the loop ends the run's child process, whether the guest computes or waits
+in a host call, so a stop needs nothing from the guest. The record is the loop's and is outside
+that process. Target: under three seconds from an agent's start to the child's end, the 2-second
+check included, to be measured (item 10).
 
 **What happens to the run:** it is **stopped, not paused**: its memory is dropped and its outcome
 in the record is `stopped: gave way`. The claim is returned with the give-way release (section 1),
@@ -199,15 +204,15 @@ Every state is a word, never a color alone. The page is a host's and carries its
 |---|---|---|---|
 | `urn:layer:job-ours:offer:{ulid}` | tuple | the tuplespace layer | `ulid` |
 | `urn:layer:job-outside:offer:{ulid}` | tuple | a second layer, after rule 3 | `ulid` |
-| `urn:layer:job-ours:dead:{ulid}` | tuple | the same layer, item 1 | `ulid` |
-| `urn:layer:machine-offer:offer:{holder}` | tuple | the offer layer | `holder` |
+| `urn:layer:machine-offer:offer:{ulid}` | tuple; it names its holder | the offer layer | `ulid` |
 | `urn:runtime:artifact:{digest}` | atom | each artifact store | `digest` |
 | `urn:job:digest:{digest}`, `urn:run:id:{id}` | as agent-guest.md 5.3 | ikigai-runtime | `digest`, `id` |
 | `urn:worker-loop:state` | atom | the loop: on, off, holding back, idle, running | none |
 | `urn:worker-loop:total:day:{date}` | atom | the loop's record | `date` |
 
 **Compositions:** `urn:worker-loop:run` lists runs on this machine now; `urn:worker-loop:total`
-lists totals by day. **Contexts:** the loop's own account and its grant (take and settle on its
+lists totals by day. A job past its attempt cap keeps its name: the dead letter is a list of such
+tuples (item 1), not a second name for them. **Contexts:** the loop's own account and its grant (take and settle on its
 layers, read artifacts, start runs); each run's grant, never wider than the job's ceiling.
 **Views:** the page of section 6, read-only but for two actions: Delete on a run, and Sink on
 `urn:worker-loop:state` with `off` or `on`.
@@ -219,16 +224,16 @@ clock (here), `worker.py`'s claim and review path (ikigai-gonk-starter), Delete 
 
 | # | Repository | Item | Waits for |
 |---|---|---|---|
-| 1 | ikigai-layers | `attempts_max` with a dead letter; a give-way release that counts no attempt; `take match=` if absent | nothing |
+| 1 | ikigai-layers | `attempts_max` with a dead letter; a give-way release that counts no attempt | nothing |
 | 2 | ikigai-runtime | The job and the run (agent-guest.md item 4) | nothing |
 | 3 | ikigai-runtime | Fetch a job's inputs by digest from an artifact store, under a stated total, checked before start | 2 |
 | 4 | ikigai-runtime | The loop: one account, lock, take with a lease, renew, stop on a lost claim, settle; one slot; a child process per run | 1, 3 |
 | 5 | ikigai-runtime | The offer tuple, and refusing a job past the ceiling | 4 |
 | 6 | ikigai-runtime | `ikigai-runtime agent`: an agent guest as a command, for `worker.py`'s review path | 2, agent-guest.md item 11 |
 | 7 | ikigai-gonk-starter | The busy file while a claim is held | nothing |
-| 8 | ikigai-runtime | Giving way: busy files and idle time, stop within a tick, give-way release | 4, 7 |
+| 8 | ikigai-runtime | Giving way: busy files and idle time, end the child process, give-way release | 4, 7 |
 | 9 | ikigai-runtime | The ledger as a second source in the same loop, in the order of section 2 | 4, 6 |
-| 10 | ikigai-runtime | Measure: signal to dropped store, fetch and hash cost, a second slot | 8 |
+| 10 | ikigai-runtime | Measure: signal to the child's end, fetch and hash cost, a second slot | 8 |
 | 11 | ikigai-hearth | The page: state, current run, stop, totals, off | 4 |
 
 Outside jobs (the `job-outside` layer) are not in this list: they wait for the receipt
