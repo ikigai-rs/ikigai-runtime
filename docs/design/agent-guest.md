@@ -394,8 +394,8 @@ limits whole or refuses the job (section 5.1).
   `world endpoint` has no clock and no random at all, which is also deterministic. Fuel is
   deterministic (`budget.rs:18`), and relaxed SIMD runs in its deterministic mode
   (`budget.rs:49-51`). Not deterministic: the epoch deadline (wall time), the bits of a NaN across
-  processors unless the engine is told to make them one (a setting this runtime does not turn on
-  yet, a build item), and any kernel
+  processors unless the engine is told to make them one (`NanForm::Canonical` on
+  `WasmtimeCoreEngine::with_nan_form`, ledger #5721; the job does not yet say it needs it), and any kernel
   request whose answer changes (a model, a network read). So a job to be checked by a second
   run must be confined to inputs by digest and hold no model.
 
