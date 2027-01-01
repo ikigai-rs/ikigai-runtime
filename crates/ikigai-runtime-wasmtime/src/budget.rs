@@ -214,6 +214,39 @@ pub(crate) fn apply_budget<T>(store: &mut Store<T>, limits: &Limits, metering: M
     }
 }
 
+/// Bound the entire asynchronous operation, including an outstanding host call. The timer
+/// is executor-independent; dropping the operation also drops its store and bridge.
+pub(crate) async fn within_deadline<T>(
+    limits: &Limits,
+    operation: impl std::future::Future<Output = T>,
+) -> Result<T, Error> {
+    let Some(deadline) = limits.deadline else {
+        return Ok(operation.await);
+    };
+    // `Instant`-based timers may pause over system suspend. Recheck the same
+    // suspend-aware clock used by epoch interruption, including after a late wake.
+    let timer = async move {
+        let started = RunClock::now();
+        loop {
+            let remaining = deadline.after.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            futures_timer::Delay::new(remaining.min(Duration::from_millis(50))).await;
+        }
+    };
+    futures::pin_mut!(operation, timer);
+    match futures::future::select(timer, operation).await {
+        futures::future::Either::Right((result, _)) => Ok(result),
+        futures::future::Either::Left(((), _)) => Err(match deadline.provenance {
+            Provenance::Host => Error::Timeout("module ran past its deadline".into()),
+            Provenance::Budget => Error::OverBudget {
+                detail: "module ran past its time budget".into(),
+            },
+        }),
+    }
+}
+
 /// The fuel a run consumed, given the fuel it started with; wall time is filled by the caller.
 pub(crate) fn consumed_of<T>(store: &Store<T>, before: Option<u64>) -> Consumed {
     let after = store.get_fuel().ok();
@@ -365,5 +398,19 @@ mod ticker_tests {
             run.call(&mut store, ())
                 .expect("guest finishing inside its deadline");
         }
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use ikigai_runtime::Deadline;
+
+    #[test]
+    fn deadline_wakes_without_a_runtime_timer() {
+        let limits = Limits::deadline(Deadline::host(Duration::from_millis(20)));
+        let result =
+            futures::executor::block_on(within_deadline(&limits, futures::future::pending::<()>()));
+        assert!(matches!(result, Err(Error::Timeout(_))));
     }
 }

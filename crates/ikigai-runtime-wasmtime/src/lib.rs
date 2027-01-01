@@ -23,7 +23,18 @@
 //! → `OverBudget`, never transient; a budget deadline → `OverBudget`, a host deadline →
 //! `Timeout`). Both tiers run **asynchronously**: a guest's kernel call awaits the kernel while
 //! the guest itself sees a synchronous call (wasmtime fibers; `Config::async_support` is a no-op
-//! in wasmtime 50 and is never called).
+//! in wasmtime 50 and is never called). A deadline also races the entire asynchronous call,
+//! including host-call waits, using an executor-independent timer. Dropping the call drops the
+//! store and bridge, but a write already sent may still finish at the host endpoint.
+//!
+//! A component invocation with `IssueContext::with_not_after` requires the kernel to supply an
+//! operational clock (`Kernel::with_clock`); without one the invocation is refused. Remaining
+//! time is sampled from that clock at dispatch, then measured by the timer's monotonic clock;
+//! hosts must supply a progressing clock; later changes to that clock are not observed by the
+//! timer. The current ikigai-module transport interface does
+//! not expose that context to [`JailTransport`], so a core mount cannot enforce a caller's
+//! `not_after`: its own configured limits still apply. Hosts needing that bound on a core mount
+//! must enforce it outside `ModuleSpace` until the transport can carry the context.
 
 pub mod artifact_store;
 mod bridge;

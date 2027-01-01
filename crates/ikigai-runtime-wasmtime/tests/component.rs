@@ -4,14 +4,17 @@
 //! the `jail-fixtures` feature.
 #![cfg(feature = "jail-fixtures")]
 
+use async_trait::async_trait;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ikigai_core::{
-    ArgRef, Description, EndpointSpace, Exact, Fallback, FnEndpoint, Invocation, Iri, Kernel,
-    MetaRenderer, ReprType, Representation, Request, Space, Verb,
+    ArgRef, Description, Endpoint, EndpointSpace, Exact, Fallback, FnEndpoint, Invocation, Iri,
+    IssueContext, Kernel, MetaRenderer, ReprType, Representation, Request, Space, SystemClock,
+    Time, Verb,
 };
-use ikigai_runtime::{Artifact, Capability, Error, Limits};
+use ikigai_runtime::{Artifact, Capability, Deadline, Error, Limits};
 use ikigai_runtime_wasmtime::component::{
     AppConfig, ComponentEngine, ComponentSpace, ImportBindings, LoadReport, World,
 };
@@ -703,4 +706,96 @@ async fn a_guest_with_a_root_ceiling_called_by_root_cannot_reach_the_store() {
         .unwrap();
     assert_eq!(read.bytes, bytes);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct SlowName {
+    dropped: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl Endpoint for SlowName {
+    async fn invoke(&self, _inv: &Invocation<'_>) -> ikigai_core::Result<Representation> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let dropped = self.dropped.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            if tx.send(()).is_err() {
+                dropped.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let _ = rx.await;
+        Ok(Representation::new(
+            ReprType::new("text/plain"),
+            b"camel".to_vec(),
+        ))
+    }
+
+    fn name(&self) -> &str {
+        "slow-name"
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn component_stops_waiting_at_the_earlier_deadline_and_drops_the_answer() {
+    let dropped = Arc::new(AtomicU32::new(0));
+    for (caller_ms, mount_ms) in [(80, 300), (300, 80)] {
+        let space = engine()
+            .mount(
+                &Artifact::from_bytes(ENDPOINT.to_vec()),
+                AppConfig::new("slow", World::Endpoint)
+                    .ceiling(Capability::root())
+                    .limits(
+                        Limits::fuel(100_000_000)
+                            .with_deadline(Deadline::host(Duration::from_millis(mount_ms))),
+                    ),
+            )
+            .await
+            .unwrap();
+        let host = EndpointSpace::new().bind(
+            Exact::new("urn:host:name"),
+            SlowName {
+                dropped: dropped.clone(),
+            },
+        );
+        let root: Arc<dyn Space> = Arc::new(Fallback::new(vec![Arc::new(host), Arc::new(space)]));
+        let kernel = Kernel::new(root).with_clock(Arc::new(SystemClock));
+        let end = Time::from_millis(kernel.now().unwrap().as_millis() + caller_ms);
+        let started = Instant::now();
+        let cap = Capability::root();
+        let slow = kernel.issue_with_context(
+            source("urn:runtime:app:slow:hello"),
+            &cap,
+            IssueContext::new().with_not_after(end),
+        );
+        let fast = kernel.issue(
+            source("urn:runtime:app:slow:echo").with_arg("content", ArgRef::Inline(b"ok".to_vec())),
+            &cap,
+        );
+        let (slow, fast) = futures::join!(slow, fast);
+        let err = slow.unwrap_err();
+        assert!(fast.is_ok(), "{fast:?}");
+        assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+    futures_timer::Delay::new(Duration::from_millis(600)).await;
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_component_caller_deadline_without_a_kernel_clock_is_refused() {
+    let (kernel, _) = endpoint_app(Capability::root(), Limits::fuel(100_000_000)).await;
+    let context = IssueContext::new().with_not_after(Time::from_millis(u64::MAX));
+    let err = kernel
+        .issue_with_context(
+            source("urn:runtime:app:hello:hello"),
+            &Capability::root(),
+            context,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
 }

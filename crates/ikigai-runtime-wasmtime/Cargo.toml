@@ -35,6 +35,7 @@ ikigai-http = { workspace = true }
 postcard = { workspace = true, features = ["use-std"] }
 async-trait = { workspace = true }
 futures = { workspace = true }
+futures-timer = "3.0"
 # A seeded CSPRNG for the deterministic WASI context (R-D3: without `random:secure` the guest's
 # randomness is seeded from the artifact and input digests). 0.10 is the line wasmtime-wasi 50
 # already links, so this adds no second copy; `<0.11.0` (rule 5).

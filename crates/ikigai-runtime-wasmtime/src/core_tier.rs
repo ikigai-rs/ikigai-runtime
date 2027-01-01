@@ -148,7 +148,7 @@ impl WasmtimeCoreEngine {
         crate::compat_hash(&self.engine)
     }
 
-    fn effective(&self, limits: &Limits) -> Limits {
+    pub(crate) fn effective(&self, limits: &Limits) -> Limits {
         self.ceiling.meet(limits)
     }
 
@@ -428,17 +428,20 @@ impl CoreEngine for WasmtimeCoreEngine {
     ) -> Result<Invoked, Error> {
         check_metering(limits, self.metering)?;
         let effective = self.effective(limits);
-        match call {
-            Call::Numeric { export, args } => {
-                self.invoke_numeric(compiled, export, args, &effective)
-                    .await
+        crate::budget::within_deadline(&effective, async {
+            match call {
+                Call::Numeric { export, args } => {
+                    self.invoke_numeric(compiled, export, args, &effective)
+                        .await
+                }
+                Call::Session { encoded_call } => {
+                    self.invoke_session(compiled, encoded_call, &effective, host)
+                        .await
+                }
+                Call::Command { stdin } => self.invoke_command(compiled, stdin, &effective).await,
             }
-            Call::Session { encoded_call } => {
-                self.invoke_session(compiled, encoded_call, &effective, host)
-                    .await
-            }
-            Call::Command { stdin } => self.invoke_command(compiled, stdin, &effective).await,
-        }
+        })
+        .await?
     }
 }
 

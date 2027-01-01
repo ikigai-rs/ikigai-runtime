@@ -6,12 +6,22 @@
   computation that an agent writes, runs and keeps for the next one is an ordinary job, kept as a
   script. Accepted by the owner on 2027-01-01, with six decisions. No code changes.
 
+- **Stop a guest waiting on a host call at its configured deadline** (ledger #5708, partial).
+  Both tiers race a call and its host bridge against an executor-independent timer, preserving
+  `Timeout` or `OverBudget` by deadline provenance. Component calls also honor the caller's
+  `not_after`, requiring a progressing kernel clock; a clockless bounded invocation is refused.
+  The timer samples the kernel clock at dispatch and does not follow subsequent clock changes.
+  A host write already sent can still finish after the guest stops. **Limitation:** ikigai-module
+  does not pass the invocation context to `JailTransport`, so a core mount cannot yet honor the
+  caller's `not_after`; its configured deadlines still work. Hosts must enforce that caller
+  deadline outside the core mount. Upgrade: the wasmtime crate adds `futures-timer`.
+
 - **A deadline is on time on a slowed machine** (ledger #5707). The ticker counted its sleeps as
   milliseconds, so a stretched sleep made every deadline late. Now each store with a deadline
   checks its own monotonic clock at every tick, and ends at the first tick after its time. On
   Linux and macOS the clock also counts the time a machine sleeps, so a run that is past its
   deadline ends when the machine wakes; elsewhere it follows `Instant`. A guest that waits inside
-  a host call is not interrupted there, as before. Upgrade: no API changes.
+  a host call was not interrupted there at the time. Upgrade: no API changes.
 
 - **Design spike: an agent that runs as a WebAssembly guest** (ledger #5629).
   `docs/design/agent-guest.md` designs an agent that holds only what its task is granted: its
