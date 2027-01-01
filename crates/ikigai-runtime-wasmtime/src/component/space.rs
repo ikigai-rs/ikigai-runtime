@@ -123,11 +123,11 @@ impl Space for ComponentSpace {
 /// The caller's own time limit: what remains of the issue context's `not_after`, measured on the
 /// kernel's operational clock (ikigai-core 0.5's `Invocation::time_left`), as a host deadline
 /// (its exhaustion is a `Timeout`, R-D10).
-fn caller_limits(inv: &Invocation<'_>) -> Limits {
-    match inv.time_left() {
+fn caller_limits(inv: &Invocation<'_>) -> Result<Limits> {
+    Ok(match inv.time_left_checked()? {
         Some(left) => Limits::deadline(Deadline::host(left)),
         None => Limits::unbounded(),
-    }
+    })
 }
 
 /// Issue a guest's kernel request through the invocation running it, under `capability` (the
@@ -222,16 +222,20 @@ impl Endpoint for ExportEndpoint {
         let (resolver, requests) = bridge();
         let session =
             self.app
-                .session(inv.capability, inv.request, caller_limits(inv), resolver)?;
+                .session(inv.capability, inv.request, caller_limits(inv)?, resolver)?;
         let cacheable = is_read(inv) && self.app.cacheable(&session);
+        let limits = self.app.effective(&session)?;
         // The session (and with it the bridge's last sender) moves into the call and is dropped
         // when the call ends, which ends the loop serving the guest's kernel requests.
-        let (ran, ()) = join!(
-            self.app.call_export(&self.func, params, session),
-            serve(requests, |request, capability| issue_under(
-                inv, request, capability
-            ))
-        );
+        let (ran, ()) = crate::budget::within_deadline(&limits, async {
+            join!(
+                self.app.call_export(&self.func, params, session),
+                serve(requests, |request, capability| issue_under(
+                    inv, request, capability
+                ))
+            )
+        })
+        .await?;
         let (value, ran) = ran?;
         note(inv, &ran);
         let urn = self.func.endpoint.urn();
@@ -276,14 +280,18 @@ impl Endpoint for ApiEndpoint {
         let (resolver, requests) = bridge();
         let session =
             self.app
-                .session(inv.capability, inv.request, caller_limits(inv), resolver)?;
+                .session(inv.capability, inv.request, caller_limits(inv)?, resolver)?;
         let cacheable = is_read(inv) && self.app.cacheable(&session);
-        let (ran, ()) = join!(
-            self.app.call_api(request, session),
-            serve(requests, |request, capability| issue_under(
-                inv, request, capability
-            ))
-        );
+        let limits = self.app.effective(&session)?;
+        let (ran, ()) = crate::budget::within_deadline(&limits, async {
+            join!(
+                self.app.call_api(request, session),
+                serve(requests, |request, capability| issue_under(
+                    inv, request, capability
+                ))
+            )
+        })
+        .await?;
         let (answer, ran) = ran?;
         note(inv, &ran);
         let representation = answer.map_err(core_error)?;

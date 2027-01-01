@@ -17,14 +17,15 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ikigai_core::{
     ActionSpec, ArgRef, ArgSpec, Capability, Confine, Description, Endpoint, EndpointSpace, Error,
-    Exact, Fallback, FnEndpoint, Invocation, Iri, Kernel, ReprType, Representation, Request,
-    Resolution, Result, Scope, Space, SpaceEntry, Verb,
+    Exact, Fallback, FnEndpoint, Invocation, Iri, IssueContext, Kernel, ReprType, Representation,
+    Request, Resolution, Result, Scope, Space, SpaceEntry, SystemClock, Time, Verb,
 };
 use ikigai_module::{ModuleFloor, ModuleSpace};
 use ikigai_runtime::{Call, CoreEngine, Deadline, HostFuture, HostResolver, Limits, Output};
@@ -239,6 +240,7 @@ impl Space for Confined {
 struct Model {
     prompts: Arc<Mutex<Vec<String>>>,
     wait: Duration,
+    dropped: Arc<AtomicUsize>,
 }
 
 #[async_trait]
@@ -250,9 +252,12 @@ impl Endpoint for Model {
             // A remote model's latency, without blocking the executor's thread.
             let (tx, rx) = futures::channel::oneshot::channel();
             let wait = self.wait;
+            let dropped = self.dropped.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(wait);
-                let _ = tx.send(());
+                if tx.send(()).is_err() {
+                    dropped.fetch_add(1, Ordering::SeqCst);
+                }
             });
             let _ = rx.await;
         }
@@ -302,6 +307,7 @@ struct World {
     reached: Log,
     dispatched: Log,
     prompts: Arc<Mutex<Vec<String>>>,
+    dropped: Arc<AtomicUsize>,
 }
 
 /// The names of the task: what a confined run may resolve.
@@ -328,6 +334,7 @@ async fn world_confined(
     let reached: Log = Arc::default();
     let dispatched: Log = Arc::default();
     let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+    let dropped = Arc::new(AtomicUsize::new(0));
     let bind = |only: Option<&[&'static str]>| {
         let wanted = |iri: &str| match only {
             Some(list) => list.contains(&iri),
@@ -348,6 +355,7 @@ async fn world_confined(
                 Model {
                     prompts: prompts.clone(),
                     wait: model_wait,
+                    dropped: dropped.clone(),
                 },
             );
         }
@@ -387,6 +395,7 @@ async fn world_confined(
         reached,
         dispatched,
         prompts,
+        dropped,
     }
 }
 
@@ -741,7 +750,7 @@ async fn fuel_and_wall(wait: Duration, limits: Limits) -> (Result<Option<u64>>, 
 /// agent_reviewer waiting -- --nocapture`.
 // One thread: the other guest runs on the same thread the waiting one is suspended on.
 #[tokio::test(flavor = "current_thread")]
-async fn waiting_on_a_slow_model_spends_no_fuel_and_the_deadline_fires_after_the_wait() {
+async fn waiting_on_a_slow_model_spends_no_fuel_and_the_deadline_stops_the_wait() {
     const WAIT: Duration = Duration::from_millis(500);
     let (fast, fast_wall) = fuel_and_wall(Duration::ZERO, Limits::fuel(500_000_000)).await;
     let (slow, slow_wall) = fuel_and_wall(WAIT, Limits::fuel(500_000_000)).await;
@@ -757,13 +766,7 @@ async fn waiting_on_a_slow_model_spends_no_fuel_and_the_deadline_fires_after_the
     // The model is asked three times per review (act, write, finish).
     assert!(slow_wall >= WAIT * 3);
 
-    // FINDING: the deadline does NOT end a run WHILE its guest waits on the kernel: the epoch
-    // is checked only while wasm executes. It traps at the first wasm the guest runs after a
-    // wait, so the model's answer is thrown away. With a 20 ms deadline and a 500 ms model, the
-    // run ends after at least one wait and before the third, where it would have finished: at
-    // normal priority after the first wait (about 0.55 to 0.65 s); at macOS background priority
-    // (`taskpolicy -b`) after the second (1.1 to 1.4 s), because the ticker counts its sleeps,
-    // not time, and its sleeps are stretched there (design section 4).
+    // The deadline ends the operation while the model is still waiting.
     for deadline in [
         Deadline::host(Duration::from_millis(20)),
         Deadline::budget(Duration::from_millis(20)),
@@ -778,8 +781,8 @@ async fn waiting_on_a_slow_model_spends_no_fuel_and_the_deadline_fires_after_the
             "a run past its deadline ended {ended:?}"
         );
         assert!(
-            ended_wall >= WAIT && ended_wall < WAIT * 3,
-            "the run was not stopped at the first wasm after a wait: {ended_wall:?}"
+            ended_wall < WAIT,
+            "the run was not stopped while waiting: {ended_wall:?}"
         );
     }
 
@@ -798,4 +801,46 @@ async fn waiting_on_a_slow_model_spends_no_fuel_and_the_deadline_fires_after_the
         slow_still_waiting,
         "the other guest waited for the slow one to finish"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mounted_core_deadline_stops_a_wait_without_disturbing_another_guest() {
+    let w = world(
+        Limits::fuel(500_000_000).with_deadline(Deadline::host(Duration::from_millis(100))),
+        Duration::from_millis(500),
+    )
+    .await;
+    let other = world(Limits::fuel(500_000_000), Duration::ZERO).await;
+    let cap = Capability::scoped(task_grant());
+    let start = Instant::now();
+    let slow = w.kernel.issue(review_request(), &cap);
+    let fast = other.kernel.issue(review_request(), &cap);
+    let (slow, fast) = futures::join!(slow, fast);
+    assert!(matches!(slow, Err(Error::Timeout(_))), "{slow:?}");
+    assert!(fast.is_ok(), "{fast:?}");
+    assert!(start.elapsed() < Duration::from_millis(400));
+    assert_eq!(w.prompts.lock().unwrap().len(), 1);
+    assert!(!w.names.lock().unwrap().contains_key(REVIEW_OUT));
+    futures_timer::Delay::new(Duration::from_millis(500)).await;
+    assert_eq!(w.dropped.load(Ordering::SeqCst), 1);
+}
+
+/// The module transport API currently hides the originating invocation's context.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "ikigai-module HostBridge does not expose the caller's deadline to ModuleTransport"]
+async fn mounted_core_should_honor_the_callers_end_time() {
+    let mut w = world(Limits::fuel(500_000_000), Duration::from_millis(500)).await;
+    w.kernel = w.kernel.with_clock(Arc::new(SystemClock));
+    let end = Time::from_millis(w.kernel.now().unwrap().as_millis() + 100);
+    let start = Instant::now();
+    let result = w
+        .kernel
+        .issue_with_context(
+            review_request(),
+            &Capability::scoped(task_grant()),
+            IssueContext::new().with_not_after(end),
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Timeout(_))), "{result:?}");
+    assert!(start.elapsed() < Duration::from_millis(400));
 }

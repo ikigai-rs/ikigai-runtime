@@ -712,7 +712,7 @@ impl MountedApp {
         Ok((store, Pipes { stdout, stderr }))
     }
 
-    fn effective(&self, session: &Session) -> Result<Limits, Error> {
+    pub(crate) fn effective(&self, session: &Session) -> Result<Limits, Error> {
         check_metering(&session.limits, self.engine.metering)?;
         Ok(self.engine.ceiling.meet(&session.limits))
     }

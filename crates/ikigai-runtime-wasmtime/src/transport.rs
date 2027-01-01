@@ -88,12 +88,16 @@ impl ModuleTransport for JailTransport {
         );
         // The guest and the host loop run side by side; the guest's store (and with it the
         // bridge's sender) is dropped when the run finishes, which ends the loop.
-        let (ran, ()) = futures::join!(
-            run,
-            serve(requests, |request, capability| async move {
-                host.issue(request, &capability).await
-            })
-        );
+        let effective = self.engine.effective(&limits);
+        let (ran, ()) = crate::budget::within_deadline(&effective, async {
+            futures::join!(
+                run,
+                serve(requests, |request, capability| async move {
+                    host.issue(request, &capability).await
+                })
+            )
+        })
+        .await?;
         outcome_from(decode_reply(ran?.output)?)
     }
 
