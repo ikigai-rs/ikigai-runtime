@@ -200,8 +200,8 @@ Linux is checked by CI.
 advances the epoch (`budget.rs:112-116`) sleeps one 1 ms tick and increments the epoch once, so
 it counts its sleeps, not time. At macOS background priority (`taskpolicy -b`) a thread's sleeps
 are stretched: a 300 ms deadline on a spinning guest fired after more than 6 seconds. The ticker
-should follow a clock: read a monotonic `Instant` and advance the epoch by the ticks elapsed. A
-build item (ikigai-runtime).
+should follow a clock. **Built** (ledger #5707): each store with a deadline reads its own monotonic
+clock at every tick, so a late tick ends every overdue guest, and no tick has to be made up for.
 
 **Recommendation.** Three limits that exist, and one that exists in part:
 
@@ -604,7 +604,7 @@ any time after 4.
 
 | # | Repository | Item | Tests |
 |---|---|---|---|
-| 1 | ikigai-runtime | The epoch ticker follows a clock: advance the epoch by the ticks elapsed on a monotonic `Instant`, not one per sleep | at a stretched sleep (a test ticker whose sleep is slowed), a deadline fires within two ticks of its time |
+| 1 | ikigai-runtime | The epoch deadline follows a clock: each store checks its own at every tick (built, ledger #5707) | at a stretched sleep (a test ticker whose sleep is slowed), a deadline fires within two ticks of its time |
 | 2 | ikigai-runtime | Carry `IssueContext::with_not_after` to the core tier (`JailTransport`), and enforce it with a timer around `invoke` on both tiers, so a run waiting on a host call is stopped at its end time | a guest whose host call sleeps past the deadline ends `Timeout` at the deadline, not after the call |
 | 3 | ikigai-core | The verb and the answer's digest in each `issue_traced` event | every host call of a guest is seen once, refusals included, in order, with its verb |
 | 4 | ikigai-runtime | The job and the run, in the engine-free crate: `urn:program:digest:`, `urn:job:digest:`, `urn:run:id:`, inputs checked before the start, the short names inside, the seed from the job's digest, confinement always on, an end time, a claim carried as data, stop, record (section 5) | a compiler-like guest with no model runs, is stopped, and its record lists each request; two runs of one job under different grants and ids give the same bytes, random numbers included; limits the host cannot give are refused; the crate builds for wasm32; a granted name that uses other names works under the confinement, and the guest cannot name those |
