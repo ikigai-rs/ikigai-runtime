@@ -6,7 +6,7 @@ use std::time::Instant;
 use futures::StreamExt as _;
 use ikigai_core::{ArgRef, Fallback, Iri, Kernel, Request, Scope, Space, Verb};
 use ikigai_runtime::{Artifact, ArtifactDigest, Capability, Error, Limits};
-use ikigai_runtime_wasmtime::component::{AppConfig, ComponentEngine, World};
+use ikigai_runtime_wasmtime::component::{AppConfig, ComponentEngine, ImportBindings, World};
 use ikigai_runtime_wasmtime::{
     AppSlot, ArtifactKind, ArtifactSpace, ArtifactStore, CompiledCache, Condition, ReplaceStep,
     ARTIFACT_READ, ARTIFACT_WRITE, CONTENT_ARG,
@@ -318,6 +318,121 @@ async fn slot_kernel(
     );
     let root = Fallback::new(vec![Arc::clone(&slot) as Arc<dyn Space>]);
     (slot, Kernel::new(Arc::new(root)))
+}
+
+const FIND: &str = r#"(component
+    (import "acme:geo/lookup@1.0.0"
+        (instance $geo (export "find" (func (result (result u32 (error string)))))))
+    (alias export $geo "find" (func $find))
+    (core module $mem
+        (memory (export "memory") 1)
+        (global $bump (mut i32) (i32.const 1024))
+        (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+            (local $r i32)
+            global.get $bump
+            local.set $r
+            global.get $bump
+            local.get 3
+            i32.add
+            i32.const 7
+            i32.add
+            i32.const -8
+            i32.and
+            global.set $bump
+            local.get $r))
+    (core instance $mi (instantiate $mem))
+    (alias core export $mi "memory" (core memory $memory))
+    (alias core export $mi "realloc" (core func $realloc))
+    (core func $find_low (canon lower (func $find) (memory $memory) (realloc $realloc)))
+    (core module $m
+        (import "geo" "find" (func $f (param i32)))
+        (import "mem" "memory" (memory 1))
+        (func (export "where") (result i32)
+            i32.const 16
+            call $f
+            i32.const 16
+            i32.load8_u
+            if (result i32)
+                i32.const 99
+            else
+                i32.const 20
+                i32.load
+            end))
+    (core instance $i (instantiate $m
+        (with "geo" (instance (export "find" (func $find_low))))
+        (with "mem" (instance $mi))))
+    (func $where (result u32) (canon lift (core func $i "where")))
+    (instance $app (export "where" (func $where)))
+    (export "acme:geo/app" (instance $app))
+)"#;
+
+async fn finder_and_slot(store: &Arc<ArtifactStore>, first: &[u8]) -> (Arc<AppSlot>, Kernel) {
+    let engine = engine();
+    let target = put(store, first);
+    let slot = Arc::new(
+        AppSlot::mount(
+            engine.clone(),
+            Arc::clone(store),
+            &target,
+            AppConfig::new("web", World::Endpoint),
+        )
+        .await
+        .unwrap(),
+    );
+    let bindings = ImportBindings::new()
+        .bind(
+            "acme:geo/lookup.find",
+            Verb::Source,
+            "urn:runtime:app:web:v:nine",
+        )
+        .unwrap();
+    let caller = engine
+        .mount(
+            &Artifact::from_bytes(FIND.as_bytes().to_vec()),
+            AppConfig::new("geo", World::Endpoint)
+                .ceiling(Capability::root())
+                .bindings(bindings),
+        )
+        .await
+        .unwrap();
+    let root = Fallback::new(vec![Arc::clone(&slot) as Arc<dyn Space>, Arc::new(caller)]);
+    (slot, Kernel::new(Arc::new(root)))
+}
+
+async fn find_answer(kernel: &Kernel) -> Vec<u8> {
+    kernel
+        .issue(
+            Request::new(Verb::Source, iri("urn:runtime:app:geo:app:where")),
+            &Capability::root(),
+        )
+        .await
+        .unwrap()
+        .bytes
+        .to_vec()
+}
+
+#[tokio::test]
+async fn replacement_adding_export_invalidates_cached_missing_answer() {
+    let store = store("add-export");
+    let (slot, kernel) = finder_and_slot(&store, &exporting("seven", 7)).await;
+    assert_eq!(find_answer(&kernel).await, b"99");
+    assert_eq!(find_answer(&kernel).await, b"99");
+    slot.replace_and_cut(&put(&store, &exporting("nine", 9)), &kernel)
+        .await
+        .unwrap();
+    assert_eq!(find_answer(&kernel).await, b"9");
+}
+
+#[tokio::test]
+async fn replacement_removing_export_invalidates_cached_answer() {
+    let store = store("remove-export");
+    let (slot, kernel) = finder_and_slot(&store, &exporting("nine", 9)).await;
+    assert_eq!(find_answer(&kernel).await, b"9");
+    assert_eq!(find_answer(&kernel).await, b"9");
+    slot.replace_and_cut(&put(&store, &exporting("seven", 7)), &kernel)
+        .await
+        .unwrap();
+    assert_eq!(find_answer(&kernel).await, b"99");
 }
 
 #[tokio::test]

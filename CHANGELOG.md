@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `AppSlot::replace_and_cut` invalidates cached answers that depended on a newly served export being missing, as well as answers from the old artifact (ledger #5483). Nothing persisted changes.
+
 - **Run apps from a Turtle declaration, reloaded live** (R3c part 2, ledger #5316). New crate
   `ikigai-runtime-serve` with the `ikigai-runtime` binary: `serve <declaration>` mounts every app
   the file names and serves the kernel on a local socket (ikigai-ipc, owner-only; no network
