@@ -380,9 +380,10 @@ async fn a_mounted_jail_reports_its_budget_refusal_typed() {
     assert!(matches!(err, Error::OverBudget { .. }), "got {err:?}");
 }
 
-/// AUDIT ledger #4034 (D): R-D10's budget is the meet of grant, bundle, host and CALLER. The
-/// component tier meets the caller's `urn:cap:compute:*` grants; the J2 mount runs on the
-/// transport's limits alone, so a caller granted 1 unit of fuel spends the mount's 50 million.
+/// Ledger #4034 (D): R-D10's budget is the meet of grant, bundle, host and CALLER. Both tiers
+/// meet the caller's `urn:cap:compute:*` grants: the J2 mount since 0.4.1 (ledger #4435,
+/// `JailTransport` meets its limits with the caller's), so a caller granted 1 unit of fuel is
+/// stopped, not run on the mount's 50 million.
 #[tokio::test]
 async fn audit_a_mounted_jail_meets_the_callers_compute_grant() {
     let kernel = kernel_with_the_jail(Limits::fuel(50_000_000)).await;

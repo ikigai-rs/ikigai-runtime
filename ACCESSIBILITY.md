@@ -76,7 +76,10 @@ The agent design spike (ledger #5629, `docs/design/agent-guest.md`) adds no outp
 repository's: its reviewer fixture and tests are test code, and the words they assert are the
 test's own. The request to a person it proposes (section 9) would be a page in a host such as
 ikigai-hearth, which must carry its own checks; the design keeps its meaning in words (the
-refused name, the one scope asked for, the end time) and offers two labeled choices.
+refused name, the one scope asked for, the end time) and offers two labeled choices. It also
+requires the agent's own words to sit in a quoted block labeled "The agent wrote:", after the
+host's facts and never in a heading or a button, so a screen reader announces whose words they
+are before reading them.
 
 ## Evaluation results
 
